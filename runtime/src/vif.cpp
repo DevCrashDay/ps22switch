@@ -1,5 +1,6 @@
 #include "ps2/part.hpp"
 #include "vif.hpp"
+#include "ps2/memory.hpp"
 
 #include "dmac.hpp"
 #include "gs/gif.hpp"
@@ -9,9 +10,19 @@
 
 #include "ps2/state.hpp"
 
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+#include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <vector>
+
+#if defined(__SSE4_1__)
+#include <immintrin.h>
+#endif
 
 namespace ps2::vif {
 
@@ -19,10 +30,12 @@ namespace {
 
 struct Unit {
     std::uint32_t stat = 0, err = 0, mark = 0, cycle = 0, mode = 0, num = 0, mask = 0, code = 0;
-    std::uint32_t itops = 0, base = 0, ofst = 0, tops = 0, itop = 0, top = 0;
+    std::uint32_t itops = 0, base = 0, ofst = 0, tops = 0, itop = 0, top = 0, vu_addr = 0;
     std::uint32_t row[4] = {}, col[4] = {};
-    bool dbf = false, stalled = false;
+    bool dbf = false, stalled = false, vu_pending = false;
     std::vector<std::uint32_t> pending;
+    std::size_t pending_head = 0;
+    std::size_t pending_size() const { return pending.size() - pending_head; }
 };
 
 constexpr std::uint32_t kStatMrk = 0x40u, kStatVis = 0x400u, kStatInt = 0x800u;
@@ -31,12 +44,108 @@ constexpr std::uint32_t kFifoWords[2] = {16u, 32u};
 
 Unit g_units[2];
 Unit g_vu_side;
+// How many programs VIF1 started on VU1, and how many of those it held back until the UNPACKs behind the MSCAL were done (run_vu).
+// Only the thread that really runs VU1 counts; the emulation thread's shadow copy does not.
+std::atomic<std::uint64_t> g_vu_starts{0}, g_vu_held{0};  // one writer (the thread that runs VU1), read at the end of a run and in a report
+void count_up(std::atomic<std::uint64_t> &n) { n.store(n.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+// PS2_VIF_DEFER=0 starts every program at its MSCAL, as before the deferral (public pull request 64) was added: a way to tell whether
+// a game's trouble comes from it.
+bool defer_enabled() {
+    static const bool on = [] {
+        const char *e = std::getenv("PS2_VIF_DEFER");
+        return !(e && e[0] == '0');
+    }();
+    return on;
+}
 std::uint64_t g_commands[2][128];
 std::uint8_t g_dry_run[16384];
 
 bool on_vu_thread() { return gs::queue::role() == gs::queue::Role::Vu; }
+// true on the parsing thread of a split vector-unit side (only parsing code asks)
+bool piping(int unit) { return g_pipe && unit == 1 && on_vu_thread(); }
+std::uint32_t g_capture_slot = 0;                   // parsing thread: which of the two MSCNT addresses is the newest
+std::uint32_t g_captured[2] = {};                   // executing thread: TPC as it was where an MSCNT stood in the stream
+struct LaneWrite {
+    std::uint32_t index, mask, value[4];
+};
 bool shadow(int unit) { return unit == 1 && gs::queue::vu_active() && !on_vu_thread(); }
 Unit &state(int unit) { return unit == 1 && on_vu_thread() ? g_vu_side : g_units[unit]; }
+
+// The last 8 commands a unit decoded, for the log when a unit loses its place in the stream (a float or a vertex read as a command).
+// Three slots: VIF0, VIF1 and VIF1's copy on the VU thread. Not part of the save state. Per command the cost is three stores.
+struct Seen {
+    std::uint32_t cmd = 0, words = 0;
+    std::uint64_t at = 0;  // the command's place in the stream, counted in words from the last reset
+};
+struct History {
+    Seen last[8];
+    std::uint32_t head = 0;
+    std::uint64_t received = 0, unknown = 0;
+};
+History g_hist[3];
+constexpr const char *kLabel[3] = {"vif0", "vif1", "vif1/vu"};
+
+int hist_index(int unit) { return unit == 1 && on_vu_thread() ? 2 : unit; }
+
+const char *command_name(std::uint32_t cmd) {
+    const std::uint32_t op = (cmd >> 24) & 0x7Fu;
+    switch (op) {
+    case 0x00: return "NOP";
+    case 0x01: return "STCYCL";
+    case 0x02: return "OFFSET";
+    case 0x03: return "BASE";
+    case 0x04: return "ITOP";
+    case 0x05: return "STMOD";
+    case 0x06: return "MSKPATH3";
+    case 0x07: return "MARK";
+    case 0x10: return "FLUSHE";
+    case 0x11: return "FLUSH";
+    case 0x13: return "FLUSHA";
+    case 0x14: return "MSCAL";
+    case 0x15: return "MSCALF";
+    case 0x17: return "MSCNT";
+    case 0x20: return "STMASK";
+    case 0x30: return "STROW";
+    case 0x31: return "STCOL";
+    case 0x4A: return "MPG";
+    case 0x50: return "DIRECT";
+    case 0x51: return "DIRECTHL";
+    default: return (op & 0x60u) == 0x60u ? "UNPACK" : "unknown";
+    }
+}
+
+// The first unknown command of a unit prints the commands before it and the DMA channel's registers, a few more print short,
+// then only a count: a unit that lost its place reads every following word as a command, thousands of lines.
+void note_unknown(int unit, std::uint32_t cmd) {
+    const int idx = hist_index(unit);
+    History &h = g_hist[idx];
+    const char *who = kLabel[idx];
+    const std::uint64_t n = ++h.unknown;
+    const Seen &now = h.last[(h.head - 1) & 7u];
+    if (n == 1) {
+        float as_float;
+        std::memcpy(&as_float, &cmd, 4);
+        std::fprintf(stderr, "[%s] lost the stream at word %llu: 0x%08X is not a command (as a float: %g). The commands before it, oldest first:\n",
+                     who, static_cast<unsigned long long>(now.at), cmd, static_cast<double>(as_float));
+        const std::uint32_t before = std::min<std::uint32_t>(h.head - 1, 7u);
+        for (std::uint32_t i = before; i >= 1; --i) {
+            const Seen &s = h.last[(h.head - 1 - i) & 7u];
+            std::fprintf(stderr, "[%s]   word %llu: 0x%08X %s, %u data words\n", who, static_cast<unsigned long long>(s.at), s.cmd, command_name(s.cmd), s.words);
+        }
+        if (!before) std::fprintf(stderr, "[%s]   (none: it is the first command since the reset)\n", who);
+        if (idx < 2) {
+            const std::uint32_t base = idx ? 0x10009000u : 0x10008000u;
+            const std::uint32_t chcr = dmac::read(base);
+            std::fprintf(stderr, "[%s]   DMA channel %d now: CHCR 0x%08X (last tag id %u) MADR 0x%08X QWC %u TADR 0x%08X; the data may also have come through the direct FIFO port\n",
+                         who, idx, chcr, (chcr >> 28) & 7u, dmac::read(base + 0x10), dmac::read(base + 0x20), dmac::read(base + 0x30));
+        }
+    } else if (n <= 5) {
+        std::fprintf(stderr, "[%s] unknown command 0x%08X at word %llu\n", who, cmd, static_cast<unsigned long long>(now.at));
+        if (n == 5) std::fprintf(stderr, "[%s] more unknown commands are counted, not printed\n", who);
+    } else if (n == 100 || n == 10000 || n == 1000000 || n == 100000000) {
+        std::fprintf(stderr, "[%s] %llu unknown commands so far\n", who, static_cast<unsigned long long>(n));
+    }
+}
 
 std::uint8_t *vu_data(int unit) { return unit ? g_vu1_mem : g_vu0_mem; }
 std::uint32_t vu_qwords(int unit) { return unit ? 1024u : 256u; }
@@ -56,32 +165,182 @@ std::uint32_t write_length(const Unit &u) {
     return wl ? wl : 256u;
 }
 
+// CYCLE = 0 (the state after power-on, before any STCYCL, or an explicit STCYCL 0) acts like CL = WL: a normal write, every output
+// takes its own data and nothing is skipped. FIFA Street 2 sends an UNPACK there with its data behind it (Ridge Racer V's log shows
+// CL 0 but not WL), and the stream stays in step on the console. A cycle length of 0 with a write length above 0 is not that: Tekken 5 sends STCYCL 0x0500, a
+// STMASK and then several UNPACK headers back to back with no data, so that stays a filling write that takes none. What the console does
+// at CL 0 is not measured (dma/vif/stcycl shows only where the quadwords land, and no test unpacks with CL 0); see docs/vif-cycle.md.
+std::uint32_t cycle_length(const Unit &u, std::uint32_t wl) {
+    const std::uint32_t cl = u.cycle & 0xFFu;
+    return cl == 0 && (u.cycle & 0xFF00u) == 0 ? wl : cl;
+}
+
 std::uint32_t unpack_words(std::uint32_t cmd, const Unit &u, std::uint32_t num) {
     const std::uint32_t vn = (cmd >> 26) & 3u, vl = (cmd >> 24) & 3u;
-    const std::uint32_t cl = u.cycle & 0xFFu, wl = write_length(u);
+    const std::uint32_t wl = write_length(u), cl = cycle_length(u, wl);
     std::uint32_t data = num;
     if (wl > cl) data = (num / wl) * cl + std::min(num % wl, cl);
     const std::uint32_t bits = (vn == 3 && vl == 3) ? 16u : (vn + 1) * element_bits(vl);
     return (data * bits + 31) / 32;
 }
 
-void run_vu(int unit, std::uint32_t address) {
-    Unit &u = state(unit);
+// What run() works out once per call instead of once per command: which copy of the unit it is (the vector thread keeps its own,
+// g_vu_side) and whether it is the emulation thread only following VIF1 (shadow). Each of the two asks a function in another file.
+struct Ctx {
+    Unit &u;
+    bool vu_thread;
+    bool dry;
+};
+
+void flush_vu(int unit) {
+    if (unit != 1) return;
+    Unit &u = state(1);
+    if (!u.vu_pending) return;
+    u.vu_pending = false;
+    if (shadow(1)) return;
+    if (piping(1)) {
+        gs::queue::exec().post(gs::queue::kExecRun, u.vu_addr, u.top | (u.itop << 16), nullptr, 0);
+        return;
+    }
+    vu::set_tops(u.top, u.itop);
+    const vu::SplitTimer timed{vu::g_vurun_ns};
+    vu::run(1, u.vu_addr);
+}
+
+void run_vu(int unit, std::uint32_t address, const Ctx &c) {
+    Unit &u = c.u;
     if (unit == 1) {
+        flush_vu(1);
         u.top = u.tops;
         u.itop = u.itops;
         u.dbf = !u.dbf;
         u.tops = u.base + (u.dbf ? u.ofst : 0);
-        if (shadow(unit)) return;
+        if (!c.dry) count_up(g_vu_starts);
+        if (u.ofst != 0 && defer_enabled()) {
+            if (!c.dry) count_up(g_vu_held);
+            u.vu_pending = true;
+            u.vu_addr = address;
+            return;
+        }
+        if (c.dry) return;
+        if (piping(1)) {
+            gs::queue::exec().post(gs::queue::kExecRun, address, u.top | (u.itop << 16), nullptr, 0);
+            return;
+        }
         vu::set_tops(u.top, u.itop);
     } else {
         u.itop = u.itops;  // VU0 reads it from here (vif::itop); VU1's TOP and ITOP are not VU0's to change
     }
+    const vu::SplitTimer timed{vu::g_vurun_ns};
     vu::run(unit, address);
 }
 
+#if defined(__SSE4_1__)
+// One element of an UNPACK as the four words it becomes in the vector unit's memory: sign or zero extended, a one-component element
+// repeated, a two-component element as x y x y, a three-component one with w = 0. Reads exactly the bytes of the element (the last
+// element of a command may end the data), so it never looks past them.
 template <std::uint32_t Bits, std::uint32_t Components, bool Usn>
-void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes, std::uint32_t num) {
+__attribute__((always_inline)) inline __m128i unpack_element(const std::uint8_t *p) {
+    if constexpr (Bits == 32) {
+        if constexpr (Components == 4) {
+            return _mm_loadu_si128(reinterpret_cast<const __m128i *>(p));
+        } else if constexpr (Components == 3) {
+            std::uint32_t c;
+            std::memcpy(&c, p + 8, 4);
+            return _mm_insert_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(p)), static_cast<int>(c), 2);
+        } else if constexpr (Components == 2) {
+            return _mm_shuffle_epi32(_mm_loadl_epi64(reinterpret_cast<const __m128i *>(p)), 0x44);
+        } else {
+            std::uint32_t a;
+            std::memcpy(&a, p, 4);
+            return _mm_set1_epi32(static_cast<int>(a));
+        }
+    } else if constexpr (Bits == 16) {
+        if constexpr (Components == 1) {
+            std::uint16_t h;
+            std::memcpy(&h, p, 2);
+            return _mm_set1_epi32(Usn ? static_cast<int>(h) : static_cast<int>(static_cast<std::int16_t>(h)));
+        } else {
+            __m128i x;
+            if constexpr (Components == 4) {
+                x = _mm_loadl_epi64(reinterpret_cast<const __m128i *>(p));
+            } else {
+                std::uint32_t a;
+                std::memcpy(&a, p, 4);
+                x = _mm_cvtsi32_si128(static_cast<int>(a));
+                if constexpr (Components == 3) {
+                    std::uint16_t c;
+                    std::memcpy(&c, p + 4, 2);
+                    x = _mm_insert_epi16(x, c, 2);
+                }
+            }
+            const __m128i wide = Usn ? _mm_cvtepu16_epi32(x) : _mm_cvtepi16_epi32(x);
+            if constexpr (Components == 2) return _mm_shuffle_epi32(wide, 0x44);
+            else return wide;
+        }
+    } else {
+        if constexpr (Components == 1) {
+            return _mm_set1_epi32(Usn ? static_cast<int>(p[0]) : static_cast<int>(static_cast<std::int8_t>(p[0])));
+        } else {
+            std::uint32_t a;
+            if constexpr (Components == 4) {
+                std::memcpy(&a, p, 4);
+            } else if constexpr (Components == 3) {
+                std::uint16_t h;
+                std::memcpy(&h, p, 2);
+                a = h | (static_cast<std::uint32_t>(p[2]) << 16);
+            } else {
+                std::uint16_t h;
+                std::memcpy(&h, p, 2);
+                a = h;
+            }
+            const __m128i x = _mm_cvtsi32_si128(static_cast<int>(a));
+            const __m128i wide = Usn ? _mm_cvtepu8_epi32(x) : _mm_cvtepi8_epi32(x);
+            if constexpr (Components == 2) return _mm_shuffle_epi32(wide, 0x44);
+            else return wide;
+        }
+    }
+}
+
+// STMOD applied to one unpacked element when no lane is masked: mode 1 adds the row registers, mode 2 adds them and keeps the sum
+// as the new row, mode 3 keeps the element as the new row (the generic loop below does the same lane by lane).
+template <std::uint32_t Mode>
+__attribute__((always_inline)) inline __m128i apply_mode(__m128i v, __m128i &row) {
+    if constexpr (Mode == 1) {
+        return _mm_add_epi32(v, row);
+    } else if constexpr (Mode == 2) {
+        row = _mm_add_epi32(v, row);
+        return row;
+    } else {
+        if constexpr (Mode == 3) row = v;
+        return v;
+    }
+}
+
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn, std::uint32_t Mode>
+void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes, std::uint32_t num, std::uint32_t *row_regs) {
+    constexpr std::size_t stride = static_cast<std::size_t>(Components) * Bits / 8;
+    __m128i row = Mode ? _mm_loadu_si128(reinterpret_cast<const __m128i *>(row_regs)) : _mm_setzero_si128();
+    if (skip == 0) {
+        for (std::uint32_t n = 0; n < num; ++n)
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(mem + static_cast<std::size_t>((addr + n) & mask) * 16), apply_mode<Mode>(unpack_element<Bits, Components, Usn>(bytes + n * stride), row));
+    } else {
+        std::uint32_t cycle = 0;
+        for (std::uint32_t n = 0; n < num; ++n) {
+            _mm_storeu_si128(reinterpret_cast<__m128i *>(mem + static_cast<std::size_t>(addr & mask) * 16), apply_mode<Mode>(unpack_element<Bits, Components, Usn>(bytes + n * stride), row));
+            ++addr;
+            if (++cycle >= wl) {
+                addr += skip;
+                cycle = 0;
+            }
+        }
+    }
+    if constexpr (Mode >= 2) _mm_storeu_si128(reinterpret_cast<__m128i *>(row_regs), row);
+}
+#elif defined(__ARM_NEON)
+// The scalar reference: what the NEON path below must match (PS2_UNPACK_SELFTEST=1 compares them).
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn, std::uint32_t Mode>
+void unpack_scalar(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes, std::uint32_t num, std::uint32_t *row) {
     std::uint32_t cycle = 0;
     for (std::uint32_t n = 0; n < num; ++n) {
         std::uint32_t value[4];
@@ -105,6 +364,16 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
         } else if constexpr (Components == 3) {
             value[3] = 0;
         }
+        for (std::uint32_t j = 0; j < 4; ++j) {
+            if constexpr (Mode == 1) {
+                value[j] += row[j];
+            } else if constexpr (Mode == 2) {
+                value[j] += row[j];
+                row[j] = value[j];
+            } else if constexpr (Mode == 3) {
+                row[j] = value[j];
+            }
+        }
         std::memcpy(mem + (addr & mask) * 16, value, 16);
         ++addr;
         if (++cycle >= wl) {
@@ -114,28 +383,184 @@ void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std:
     }
 }
 
-using FastUnpack = void (*)(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const std::uint8_t *, std::uint32_t);
-
-template <std::uint32_t Bits>
-constexpr FastUnpack fast_pair(std::uint32_t components, bool usn) {
-    switch (components) {
-    case 1: return usn ? unpack_fast<Bits, 1, true> : unpack_fast<Bits, 1, false>;
-    case 2: return usn ? unpack_fast<Bits, 2, true> : unpack_fast<Bits, 2, false>;
-    case 3: return usn ? unpack_fast<Bits, 3, true> : unpack_fast<Bits, 3, false>;
-    default: return usn ? unpack_fast<Bits, 4, true> : unpack_fast<Bits, 4, false>;
+// The NEON form of the SSE4.1 code above, lane for lane. Without it every UNPACK ran element by element and the vector-unit thread
+// spent most of a fight here.
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn>
+__attribute__((always_inline)) inline uint32x4_t unpack_element(const std::uint8_t *p) {
+    if constexpr (Components == 1) {
+        std::uint32_t v;
+        if constexpr (Bits == 32) {
+            std::memcpy(&v, p, 4);
+        } else if constexpr (Bits == 16) {
+            std::uint16_t h;
+            std::memcpy(&h, p, 2);
+            v = Usn ? h : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(h)));
+        } else {
+            v = Usn ? p[0] : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(p[0])));
+        }
+        return vdupq_n_u32(v);
+    } else if constexpr (Bits == 32) {
+        if constexpr (Components == 4) {
+            return vreinterpretq_u32_u8(vld1q_u8(p));
+        } else {
+            const uint32x2_t low = vreinterpret_u32_u8(vld1_u8(p));
+            if constexpr (Components == 2) return vcombine_u32(low, low);
+            else {
+                std::uint32_t c;
+                std::memcpy(&c, p + 8, 4);
+                return vcombine_u32(low, vset_lane_u32(c, vdup_n_u32(0), 0));
+            }
+        }
+    } else {
+        std::uint64_t raw = 0;  // exactly the element's bytes; the lanes past it are zero
+        std::memcpy(&raw, p, Components * Bits / 8);
+        uint32x4_t wide;
+        if constexpr (Bits == 16) {
+            const uint16x4_t h = vcreate_u16(raw);
+            if constexpr (Usn) wide = vmovl_u16(h);
+            else wide = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(h)));
+        } else {
+            const uint8x8_t b = vcreate_u8(raw);
+            if constexpr (Usn) wide = vmovl_u16(vget_low_u16(vmovl_u8(b)));
+            else wide = vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(vmovl_s8(vreinterpret_s8_u8(b)))));
+        }
+        if constexpr (Components == 2) return vcombine_u32(vget_low_u32(wide), vget_low_u32(wide));
+        else return wide;
     }
 }
 
-constexpr FastUnpack kFastUnpack[4][4][2] = {
-    {{fast_pair<32>(1, false), fast_pair<32>(1, true)}, {fast_pair<32>(2, false), fast_pair<32>(2, true)}, {fast_pair<32>(3, false), fast_pair<32>(3, true)}, {fast_pair<32>(4, false), fast_pair<32>(4, true)}},
-    {{fast_pair<16>(1, false), fast_pair<16>(1, true)}, {fast_pair<16>(2, false), fast_pair<16>(2, true)}, {fast_pair<16>(3, false), fast_pair<16>(3, true)}, {fast_pair<16>(4, false), fast_pair<16>(4, true)}},
-    {{fast_pair<8>(1, false), fast_pair<8>(1, true)}, {fast_pair<8>(2, false), fast_pair<8>(2, true)}, {fast_pair<8>(3, false), fast_pair<8>(3, true)}, {fast_pair<8>(4, false), fast_pair<8>(4, true)}},
-    {{fast_pair<16>(1, false), fast_pair<16>(1, true)}, {fast_pair<16>(2, false), fast_pair<16>(2, true)}, {fast_pair<16>(3, false), fast_pair<16>(3, true)}, {fast_pair<16>(4, false), fast_pair<16>(4, true)}},
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn, std::uint32_t Mode>
+void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes, std::uint32_t num, std::uint32_t *row_regs) {
+    constexpr std::size_t stride = static_cast<std::size_t>(Components) * Bits / 8;
+    uint32x4_t row = Mode ? vld1q_u32(row_regs) : vdupq_n_u32(0);
+    const auto one = [&](std::uint32_t n, std::uint32_t at) {
+        uint32x4_t v = unpack_element<Bits, Components, Usn>(bytes + n * stride);
+        if constexpr (Mode == 1) v = vaddq_u32(v, row);
+        if constexpr (Mode == 2) v = row = vaddq_u32(v, row);
+        if constexpr (Mode == 3) row = v;
+        vst1q_u8(mem + static_cast<std::size_t>(at & mask) * 16, vreinterpretq_u8_u32(v));
+    };
+    if (skip == 0) {
+        for (std::uint32_t n = 0; n < num; ++n) one(n, addr + n);
+    } else {
+        std::uint32_t cycle = 0;
+        for (std::uint32_t n = 0; n < num; ++n) {
+            one(n, addr);
+            ++addr;
+            if (++cycle >= wl) {
+                addr += skip;
+                cycle = 0;
+            }
+        }
+    }
+    if constexpr (Mode >= 2) vst1q_u32(row_regs, row);
+}
+
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn, std::uint32_t Mode>
+int unpack_compare() {
+    std::uint8_t data[1024];
+    std::uint32_t seed = 0x9E3779B9u * (Bits + Components * 7 + Mode * 131 + Usn);
+    for (std::uint8_t &b : data) b = static_cast<std::uint8_t>((seed = seed * 1664525u + 1013904223u) >> 24);
+    int wrong = 0;
+    for (std::uint32_t skip = 0; skip < 3; ++skip) {
+        alignas(16) std::uint8_t a[64 * 16] = {}, b[64 * 16] = {};
+        std::uint32_t row_a[4] = {1, 0xFFFFFFFFu, 100, 0x80000000u}, row_b[4] = {1, 0xFFFFFFFFu, 100, 0x80000000u};
+        unpack_scalar<Bits, Components, Usn, Mode>(a, 63, 5, 2, skip, data, 40, row_a);
+        unpack_fast<Bits, Components, Usn, Mode>(b, 63, 5, 2, skip, data, 40, row_b);
+        wrong += std::memcmp(a, b, sizeof a) != 0 || std::memcmp(row_a, row_b, sizeof row_a) != 0;
+    }
+    return wrong;
+}
+
+template <std::uint32_t Bits, std::uint32_t Components>
+int unpack_compare_modes() {
+    return unpack_compare<Bits, Components, false, 0>() + unpack_compare<Bits, Components, false, 1>() + unpack_compare<Bits, Components, false, 2>() +
+           unpack_compare<Bits, Components, false, 3>() + unpack_compare<Bits, Components, true, 0>() + unpack_compare<Bits, Components, true, 1>() +
+           unpack_compare<Bits, Components, true, 2>() + unpack_compare<Bits, Components, true, 3>();
+}
+
+[[maybe_unused]] const bool unpack_selftest = [] {
+    if (!std::getenv("PS2_UNPACK_SELFTEST")) return false;
+    const int wrong = unpack_compare_modes<32, 1>() + unpack_compare_modes<32, 2>() + unpack_compare_modes<32, 3>() + unpack_compare_modes<32, 4>() +
+                      unpack_compare_modes<16, 1>() + unpack_compare_modes<16, 2>() + unpack_compare_modes<16, 3>() + unpack_compare_modes<16, 4>() +
+                      unpack_compare_modes<8, 1>() + unpack_compare_modes<8, 2>() + unpack_compare_modes<8, 3>() + unpack_compare_modes<8, 4>();
+    std::fprintf(stderr, "[unpack selftest] NEON against scalar: %d of 288 cases differ\n", wrong);
+    return true;
+}();
+
+#else
+template <std::uint32_t Bits, std::uint32_t Components, bool Usn, std::uint32_t Mode>
+void unpack_fast(std::uint8_t *mem, std::uint32_t mask, std::uint32_t addr, std::uint32_t wl, std::uint32_t skip, const std::uint8_t *bytes, std::uint32_t num, std::uint32_t *row) {
+    std::uint32_t cycle = 0;
+    for (std::uint32_t n = 0; n < num; ++n) {
+        std::uint32_t value[4];
+        for (std::uint32_t j = 0; j < Components; ++j) {
+            const std::size_t at = static_cast<std::size_t>(n) * Components + j;
+            if constexpr (Bits == 32) {
+                std::memcpy(&value[j], bytes + at * 4, 4);
+            } else if constexpr (Bits == 16) {
+                std::uint16_t h;
+                std::memcpy(&h, bytes + at * 2, 2);
+                value[j] = Usn ? h : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(h)));
+            } else {
+                value[j] = Usn ? bytes[at] : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(bytes[at])));
+            }
+        }
+        if constexpr (Components == 1) {
+            value[1] = value[2] = value[3] = value[0];
+        } else if constexpr (Components == 2) {
+            value[2] = value[0];
+            value[3] = value[1];
+        } else if constexpr (Components == 3) {
+            value[3] = 0;
+        }
+        for (std::uint32_t j = 0; j < 4; ++j) {
+            if constexpr (Mode == 1) {
+                value[j] += row[j];
+            } else if constexpr (Mode == 2) {
+                value[j] += row[j];
+                row[j] = value[j];
+            } else if constexpr (Mode == 3) {
+                row[j] = value[j];
+            }
+        }
+        std::memcpy(mem + (addr & mask) * 16, value, 16);
+        ++addr;
+        if (++cycle >= wl) {
+            addr += skip;
+            cycle = 0;
+        }
+    }
+}
+
+#endif
+
+using FastUnpack = void (*)(std::uint8_t *, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const std::uint8_t *, std::uint32_t, std::uint32_t *);
+
+template <std::uint32_t Bits, std::uint32_t Mode>
+constexpr FastUnpack fast_pair(std::uint32_t components, bool usn) {
+    switch (components) {
+    case 1: return usn ? unpack_fast<Bits, 1, true, Mode> : unpack_fast<Bits, 1, false, Mode>;
+    case 2: return usn ? unpack_fast<Bits, 2, true, Mode> : unpack_fast<Bits, 2, false, Mode>;
+    case 3: return usn ? unpack_fast<Bits, 3, true, Mode> : unpack_fast<Bits, 3, false, Mode>;
+    default: return usn ? unpack_fast<Bits, 4, true, Mode> : unpack_fast<Bits, 4, false, Mode>;
+    }
+}
+
+// [STMOD][VL][VN][USN]; VL 3 (V4-5) is not a fast form, its row repeats the 16-bit one only to fill the table.
+template <std::uint32_t Mode>
+constexpr FastUnpack kFastMode[4][4][2] = {
+    {{fast_pair<32, Mode>(1, false), fast_pair<32, Mode>(1, true)}, {fast_pair<32, Mode>(2, false), fast_pair<32, Mode>(2, true)}, {fast_pair<32, Mode>(3, false), fast_pair<32, Mode>(3, true)}, {fast_pair<32, Mode>(4, false), fast_pair<32, Mode>(4, true)}},
+    {{fast_pair<16, Mode>(1, false), fast_pair<16, Mode>(1, true)}, {fast_pair<16, Mode>(2, false), fast_pair<16, Mode>(2, true)}, {fast_pair<16, Mode>(3, false), fast_pair<16, Mode>(3, true)}, {fast_pair<16, Mode>(4, false), fast_pair<16, Mode>(4, true)}},
+    {{fast_pair<8, Mode>(1, false), fast_pair<8, Mode>(1, true)}, {fast_pair<8, Mode>(2, false), fast_pair<8, Mode>(2, true)}, {fast_pair<8, Mode>(3, false), fast_pair<8, Mode>(3, true)}, {fast_pair<8, Mode>(4, false), fast_pair<8, Mode>(4, true)}},
+    {{fast_pair<16, Mode>(1, false), fast_pair<16, Mode>(1, true)}, {fast_pair<16, Mode>(2, false), fast_pair<16, Mode>(2, true)}, {fast_pair<16, Mode>(3, false), fast_pair<16, Mode>(3, true)}, {fast_pair<16, Mode>(4, false), fast_pair<16, Mode>(4, true)}},
 };
 
-void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
-    Unit &u = state(unit);
-    const bool dry = shadow(unit);
+constexpr const FastUnpack (*kFastUnpack[4])[4][2] = {kFastMode<0>, kFastMode<1>, kFastMode<2>, kFastMode<3>};
+
+void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
+    Unit &u = c.u;
+    const bool dry = c.dry;
     if (dry && u.mode < 2) {
         u.num = 0;
         return;
@@ -147,7 +572,7 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
     if (!num) num = 256;
     std::uint32_t addr = cmd & 0x3FFu;
     if (unit == 1 && ((cmd >> 15) & 1u)) addr += u.tops;
-    const std::uint32_t cl = u.cycle & 0xFFu, wl = write_length(u);
+    const std::uint32_t wl = write_length(u), cl = cycle_length(u, wl);
     const std::uint32_t components = vn + 1;
     const std::uint32_t bits = element_bits(vl);
     std::size_t bit_pos = 0;
@@ -160,14 +585,22 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
         if (bits == 8) return usn ? raw : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(raw)));
         return raw;
     };
+    const vu::SplitTimer timed{vu::g_unpack_ns};
     std::uint32_t cycle = 0;
     std::uint8_t *mem = dry ? g_dry_run : vu_data(unit);
     const std::uint32_t wrap = vu_qwords(unit);
-    if (!masked && u.mode == 0 && !(wl > cl) && !(vn == 3 && vl == 3)) {
-        kFastUnpack[vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num);
+    if (!masked && !(wl > cl) && !(vn == 3 && vl == 3)) {
+        if (piping(unit)) {
+            static std::uint8_t packed[1024 * 16];  // the elements one after another (num is at most 256)
+            kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](packed, 1023, 0, 1, 0, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
+            gs::queue::exec().post(gs::queue::kExecUnpack, addr | (num << 16), wl | ((cl - wl) << 16), packed, num * 16);
+        } else {
+            kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
+        }
         u.num = 0;
         return;
     }
+    std::uint32_t lane_count = 0;
     for (std::uint32_t n = 0; n < num; ++n) {
         const bool fill = wl > cl && cycle >= cl;
         std::uint32_t value[4] = {0, 0, 0, 0};
@@ -185,6 +618,15 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
             }
         }
         std::uint8_t *q = mem + (addr % wrap) * 16;
+        static LaneWrite lanes[1024];
+        const bool piped = piping(unit);
+        if (piped) {
+            if (n == 0) lane_count = 0;
+            LaneWrite &w = lanes[lane_count++];
+            w.index = addr % wrap;
+            w.mask = 0;
+            q = reinterpret_cast<std::uint8_t *>(w.value);
+        }
         const std::uint32_t mrow = std::min<std::uint32_t>(cycle, 3u);
         for (std::uint32_t j = 0; j < 4; ++j) {
             std::uint32_t m = masked ? (u.mask >> ((mrow * 4 + j) * 2)) & 3u : 0u;
@@ -198,7 +640,9 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
             else if (u.mode == 3) { out = value[j]; u.row[j] = out; }
             else out = value[j];
             std::memcpy(q + j * 4, &out, 4);
+            if (piped) lanes[lane_count - 1].mask |= 1u << j;
         }
+        if (piped && n + 1 == num) gs::queue::exec().post(gs::queue::kExecUnpackLanes, lane_count, 0, lanes, lane_count * sizeof(LaneWrite));
         ++addr;
         ++cycle;
         if (cl >= wl) {
@@ -213,8 +657,7 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data) {
     u.num = 0;
 }
 
-std::uint32_t data_words(int unit, std::uint32_t cmd) {
-    const Unit &u = state(unit);
+std::uint32_t data_words(std::uint32_t cmd, const Unit &u) {
     const std::uint32_t op = (cmd >> 24) & 0x7Fu;
     const std::uint32_t num = (cmd >> 16) & 0xFFu;
     switch (op) {
@@ -228,28 +671,54 @@ std::uint32_t data_words(int unit, std::uint32_t cmd) {
     }
 }
 
-void execute(int unit, std::uint32_t cmd, const std::uint32_t *data) {
-    Unit &u = state(unit);
+void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
+    Unit &u = c.u;
     const std::uint32_t op = (cmd >> 24) & 0x7Fu, imm = cmd & 0xFFFFu, num = (cmd >> 16) & 0xFFu;
+    if (unit == 1 && u.vu_pending) {
+        const bool skipping = (u.cycle & 0xFFu) > write_length(u);
+        const bool keep = op == 0x00 || op == 0x01 ||
+                          ((op == 0x05 || op == 0x20 || op == 0x30 || op == 0x31) && skipping) ||
+                          ((op & 0x60u) == 0x60u && skipping && ((cmd >> 15) & 1u) && u.ofst != 0);
+        if (!keep) flush_vu(1);
+    }
     u.code = cmd;
-    if (!on_vu_thread()) ++g_commands[unit][op];
+    if (!c.vu_thread) ++g_commands[unit][op];
     switch (op) {
     case 0x00: break;
-    case 0x01: u.cycle = imm; break;
+    case 0x01:
+        u.cycle = imm;
+        if (unit == 1 && u.vu_pending && (u.cycle & 0xFFu) <= write_length(u)) flush_vu(1);
+        break;
     case 0x02: u.ofst = imm & 0x3FFu; u.dbf = false; u.tops = u.base; break;
     case 0x03: u.base = imm & 0x3FFu; break;
     case 0x04: u.itops = imm & 0x3FFu; break;
     case 0x05: u.mode = imm & 3u; break;
-    case 0x06: gif::set_path3_masked((imm >> 15) & 1u); break;
+    case 0x06:
+        if (piping(unit)) gs::queue::exec().post(gs::queue::kExecPath3Mask, (imm >> 15) & 1u, 0, nullptr, 0);
+        else gif::set_path3_masked((imm >> 15) & 1u);
+        break;
     case 0x07: u.mark = imm; u.stat |= kStatMrk; break;
     case 0x10: case 0x11: case 0x13: break;
-    case 0x14: case 0x15: run_vu(unit, imm * 8u); break;
-    case 0x17: run_vu(unit, shadow(unit) ? 0u : vu::tpc(unit)); break;
+    case 0x14: case 0x15: run_vu(unit, imm * 8u, c); break;
+    case 0x17:
+        if (piping(unit)) {  // where the last program stopped is known to the other thread only, once it gets this far
+            g_capture_slot ^= 1u;
+            gs::queue::exec().post(gs::queue::kExecCapture, g_capture_slot, 0, nullptr, 0);
+            run_vu(unit, 0x80000000u | g_capture_slot, c);
+        } else {
+            run_vu(unit, c.dry ? 0u : vu::tpc(unit), c);
+        }
+        break;
     case 0x20: u.mask = data[0]; break;
     case 0x30: std::memcpy(u.row, data, 16); break;
     case 0x31: std::memcpy(u.col, data, 16); break;
     case 0x4A: {
-        if (shadow(unit)) break;
+        if (c.dry) break;
+        if (piping(unit)) {
+            const std::uint32_t pairs = num ? num : 256u;
+            gs::queue::exec().post(gs::queue::kExecMpg, imm, pairs, data, pairs * 8);
+            break;
+        }
         std::uint8_t *code = unit ? g_vu1_code : g_vu0_code;
         const std::uint32_t size = unit ? 16384u : 4096u;
         const std::uint32_t count = num ? num : 256u;
@@ -264,22 +733,24 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data) {
         break;
     }
     case 0x50: case 0x51:
-        if (shadow(unit)) gif::scan_signals(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
+        if (c.dry) gif::scan_signals(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
+        else if (piping(unit)) gs::queue::exec().post(gs::queue::kExecDirect, imm ? imm : 0x10000u, 0, data, (imm ? imm : 0x10000u) * 16);
         else gif::transfer(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
         break;
     default:
-        if ((op & 0x60u) == 0x60u) unpack(unit, cmd, data);
-        else std::fprintf(stderr, "[vif%d] unknown command 0x%08X\n", unit, cmd);
+        if ((op & 0x60u) == 0x60u) unpack(unit, cmd, data, c);
+        else note_unknown(unit, cmd);
         break;
     }
     if ((cmd & 0x80000000u) && !(u.err & 1u)) {
+        flush_vu(unit);
         // The interrupt bit raises INT and stalls the unit before the next command, except on MARK, which only raises INT.
         u.stat |= kStatInt;
         if (op != 0x07) {
             u.stat |= kStatVis;
             u.stalled = true;
         }
-        if (!on_vu_thread()) hw::intc_raise(4u + static_cast<unsigned>(unit));
+        if (!c.vu_thread) hw::intc_raise(4u + static_cast<unsigned>(unit));
     }
 }
 
@@ -293,18 +764,86 @@ void decode(int unit, std::uint32_t cmd) {
     }
 }
 
-std::size_t run(int unit, const std::uint32_t *words, std::size_t count) {
-    Unit &u = state(unit);
+// `base` is the stream position of words[0], for the history.
+std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::uint64_t base) {
+    const bool vu_thread = on_vu_thread();
+    const bool side = unit == 1 && vu_thread;  // the vector thread's own copy of VIF1
+    const Ctx c{side ? g_vu_side : g_units[unit], vu_thread, unit == 1 && gs::queue::vu_active() && !vu_thread};
+    Unit &u = c.u;
     std::size_t pos = 0;
+    if (c.dry) {
+        while (pos < count && !u.stalled) {
+            const std::uint32_t cmd = words[pos];
+            if (!cmd) {
+                ++pos;
+                continue;
+            }
+            const std::size_t start = pos + 1;
+            const std::uint32_t op = (cmd >> 24) & 0x7Fu;
+            if ((op & 0x60u) == 0x60u) {
+                const std::uint32_t need = data_words(cmd, u);
+                if (start + need > count) {
+                    decode(unit, cmd);
+                    break;
+                }
+                u.code = cmd;
+                if ((cmd & 0x80000000u) && !(u.err & 1u)) {
+                    u.stat |= kStatInt | kStatVis;
+                    u.stalled = true;
+                    hw::intc_raise(5u);
+                }
+                pos = start + need;
+                continue;
+            }
+            if (op == 0x10 || op == 0x11 || op == 0x13) {
+                u.code = cmd;
+                if ((cmd & 0x80000000u) && !(u.err & 1u)) {
+                    u.stat |= kStatInt | kStatVis;
+                    u.stalled = true;
+                    hw::intc_raise(5u);
+                }
+                pos = start;
+                continue;
+            }
+            if (op == 0x14 || op == 0x15 || op == 0x17) {
+                u.code = cmd;
+                u.top = u.tops;
+                u.itop = u.itops;
+                u.dbf = !u.dbf;
+                u.tops = u.base + (u.dbf ? u.ofst : 0);
+                if ((cmd & 0x80000000u) && !(u.err & 1u)) {
+                    u.stat |= kStatInt | kStatVis;
+                    u.stalled = true;
+                    hw::intc_raise(5u);
+                }
+                pos = start;
+                continue;
+            }
+            const std::uint32_t need = data_words(cmd, u);
+            if (start + need > count) {
+                decode(unit, cmd);
+                break;
+            }
+            execute(unit, cmd, words + start, c);
+            pos = start + need;
+        }
+        return pos;
+    }
+    History &h = g_hist[side ? 2 : unit];
     while (pos < count && !u.stalled) {
         const std::uint32_t cmd = words[pos];
+        if (!cmd) {
+            ++pos;
+            continue;
+        }
         const std::size_t start = pos + 1;
-        const std::uint32_t need = data_words(unit, cmd);
+        const std::uint32_t need = data_words(cmd, u);
         if (start + need > count) {
             decode(unit, cmd);
             break;
         }
-        execute(unit, cmd, words + start);
+        h.last[h.head++ & 7u] = {cmd, need, base + pos};
+        execute(unit, cmd, words + start, c);
         pos = start + need;
     }
     return pos;
@@ -312,17 +851,29 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count) {
 
 void process(int unit) {
     Unit &u = state(unit);
-    const std::size_t pos = run(unit, u.pending.data(), u.pending.size());
-    u.pending.erase(u.pending.begin(), u.pending.begin() + static_cast<std::ptrdiff_t>(pos));
+    const std::size_t n = u.pending_size();
+    const std::size_t pos = run(unit, u.pending.data() + u.pending_head, n, g_hist[hist_index(unit)].received - n);
+    u.pending_head += pos;
+    if (u.pending_head >= u.pending.size()) {
+        u.pending.clear();
+        u.pending_head = 0;
+    } else if (u.pending_head >= 4096) {
+        u.pending.erase(u.pending.begin(), u.pending.begin() + static_cast<std::ptrdiff_t>(u.pending_head));
+        u.pending_head = 0;
+    }
 }
 
 }
 
 void reset() {
     for (Unit &u : g_units) u = Unit{};
+    for (History &h : g_hist) h = History{};
 }
 
-void reset_vu_side() { g_vu_side = Unit{}; }
+void reset_vu_side() {
+    g_vu_side = Unit{};
+    g_hist[2] = History{};
+}
 
 std::uint32_t itop(int unit) { return g_units[unit].itop; }
 
@@ -333,29 +884,62 @@ void stats() {
             if (g_commands[u][op]) std::fprintf(stderr, " %02X:%llu", op, static_cast<unsigned long long>(g_commands[u][op]));
         std::fprintf(stderr, "\n");
     }
+    if (const std::uint64_t held = g_vu_held.load(std::memory_order_relaxed))
+        std::fprintf(stderr, "[vif1] %llu programs started on VU1, %llu held back until the UNPACKs behind their MSCAL were done\n", static_cast<unsigned long long>(g_vu_starts.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(held));
+    for (int i = 0; i < 3; ++i)
+        if (g_hist[i].unknown) std::fprintf(stderr, "[%s] %llu unknown commands in this run\n", kLabel[i], static_cast<unsigned long long>(g_hist[i].unknown));
 }
 
-void transfer(int unit, const std::uint8_t *data, std::uint32_t qwc) {
+// What VIF1 looks like at the moment VU1 kicks a packet that does not end (vu_micro.cpp, the first one of a run): the double buffer, the
+// unpack settings, how many programs it held back, and the last commands it ran. Called on the thread that runs VU1.
+void describe_vu1() {
+    const Unit &u = state(1);
+    const History &h = g_hist[hist_index(1)];
+    std::fprintf(stderr, "[vif1] now: BASE %u OFFSET %u TOPS %u (%s), the running program got TOP %u ITOP %u; CYCLE CL %u WL %u, STMOD %u, MASK 0x%08X\n", u.base, u.ofst, u.tops,
+                 u.ofst ? "double buffer" : "single buffer", u.top, u.itop, u.cycle & 0xFFu, write_length(u), u.mode, u.mask);
+    std::fprintf(stderr, "[vif1] %llu programs started so far, %llu of them held back until the UNPACKs behind their MSCAL were done (PS2_VIF_DEFER=0 starts them at the MSCAL)\n",
+                 static_cast<unsigned long long>(g_vu_starts.load(std::memory_order_relaxed)), static_cast<unsigned long long>(g_vu_held.load(std::memory_order_relaxed)));
+    const std::uint32_t before = std::min<std::uint32_t>(h.head, 8u);
+    std::fprintf(stderr, "[vif1] the last %u commands it ran, oldest first:\n", before);
+    for (std::uint32_t i = before; i >= 1; --i) {
+        const Seen &s = h.last[(h.head - i) & 7u];
+        std::fprintf(stderr, "[vif1]   word %llu: 0x%08X %s, %u data words\n", static_cast<unsigned long long>(s.at), s.cmd, command_name(s.cmd), s.words);
+    }
+}
+
+// `count` words, not quadwords: the 64 bits of a DMA tag that a chain with the tag transfer enabled sends ahead of its data are two
+// words, and a command waiting for data (an UNPACK that spans several tags) takes exactly those two.
+void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
     part::Scope mark(part::kVif);
-    if (shadow(unit)) gs::queue::vu().post(gs::queue::kVif1, qwc, 0, data, qwc * 16);
-    Unit &u = state(unit);
-    if (u.pending.empty() && !u.stalled) {
-        const auto *words = reinterpret_cast<const std::uint32_t *>(data);
-        const std::size_t count = static_cast<std::size_t>(qwc) * 4;
-        const std::size_t pos = run(unit, words, count);
-        if (pos < count) u.pending.assign(words + pos, words + count);
+    const bool vu_thread = on_vu_thread();
+    const bool is_shadow = unit == 1 && gs::queue::vu_active() && !vu_thread;
+    if (is_shadow) gs::queue::vu().post(gs::queue::kVif1, count, 0, words, count * 4);
+    const int hi = unit == 1 && vu_thread ? 2 : unit;
+    Unit &u = hi == 2 ? g_vu_side : g_units[unit];
+    if (!is_shadow) g_hist[hi].received += count;
+    if (u.pending_size() == 0 && !u.stalled) {
+        const std::size_t pos = run(unit, words, count, is_shadow ? 0 : g_hist[hi].received - count);
+        if (pos < count) {
+            u.pending.assign(words + pos, words + count);
+            u.pending_head = 0;
+        }
         return;
     }
     const std::size_t old = u.pending.size();
-    u.pending.resize(old + static_cast<std::size_t>(qwc) * 4);
-    std::memcpy(u.pending.data() + old, data, static_cast<std::size_t>(qwc) * 16);
+    u.pending.resize(old + static_cast<std::size_t>(count));
+    std::memcpy(u.pending.data() + old, words, static_cast<std::size_t>(count) * 4);
     process(unit);
+}
+
+void transfer(int unit, const std::uint8_t *data, std::uint32_t qwc) {
+    transfer_words(unit, reinterpret_cast<const std::uint32_t *>(data), qwc * 4);
 }
 
 // The DMA keeps sending into a stalled unit until the unit's FIFO is full.
 bool stalled(int unit) {
     const Unit &u = state(unit);
-    return u.stalled && u.pending.size() > kFifoWords[unit];
+    return u.stalled && u.pending_size() > kFifoWords[unit];
 }
 
 std::uint32_t read(int unit, std::uint32_t reg) {
@@ -363,7 +947,7 @@ std::uint32_t read(int unit, std::uint32_t reg) {
     switch (reg) {
     case 0x00: {
         // VPS: 2 while a command waits behind a stall, 1 while a command waits for its data.
-        const std::uint32_t vps = u.pending.empty() ? 0u : u.stalled ? 2u : 1u;
+        const std::uint32_t vps = u.pending_size() == 0 ? 0u : u.stalled ? 2u : 1u;
         std::uint32_t stat = u.stat | vps | (u.dbf ? 0x80u : 0u);
         // With FDR set the FIFO runs from the GS, and a download keeps it as full as the
         // game drains it: sceGsExecStoreImage polls FQC before each qword it reads.
@@ -399,11 +983,22 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
         break;
     case 0x10:
         if (value & 1u) {
-            // A reset leaves the filling registers alone, as in PCSX2: Downhill
-            // Domination sets ROW once and resets the VIF before every frame.
+            // A reset stops the unit and clears its status, error and mark and the command it was decoding. The registers that
+            // VIF commands set (the write cycle, the add-row mode, the mask, ROW and COL, ITOPS, BASE and OFFSET) keep their values:
+            // Downhill Domination sets ROW once and resets the VIF before every frame, and Zone of the Enders sets the write
+            // cycle (STCYCL 4,4) once at start-up, resets the VIF later without sending it again, and then unpacks with it. A cycle
+            // that a reset had cleared to 0 made every UNPACK take no data, so the vectors that follow were read as commands (CL 0
+            // is a normal write now, see cycle_length, but the cycle a game set is still the one it unpacks with).
             Unit fresh{};
             std::memcpy(fresh.row, u.row, sizeof fresh.row);
             std::memcpy(fresh.col, u.col, sizeof fresh.col);
+            fresh.cycle = u.cycle;
+            fresh.mode = u.mode;
+            fresh.mask = u.mask;
+            fresh.itops = u.itops;
+            fresh.base = u.base;
+            fresh.ofst = u.ofst;
+            fresh.tops = u.base;  // the double-buffer flag is clear again, so the next buffer is at BASE
             u = fresh;
         }
         if (value & 8u) {
@@ -424,11 +1019,67 @@ void write(int unit, std::uint32_t reg, std::uint32_t value) {
     }
 }
 
+void flush(int unit) {
+    if (piping(unit)) return;  // asked by the GIF on the executing thread: the parsing thread has flushed already (pipe_idle)
+    flush_vu(unit);
+}
+
+void pipe_idle() { flush_vu(1); }
+
+void pipe_exec(std::uint32_t type, std::uint32_t arg0, std::uint32_t arg1, const std::uint8_t *data, std::uint32_t bytes) {
+    switch (type) {
+    case gs::queue::kExecUnpack: {
+        std::uint32_t at = arg0 & 0xFFFFu, cycle = 0;
+        const std::uint32_t num = arg0 >> 16, wl = arg1 & 0xFFFFu, skip = arg1 >> 16;
+        for (std::uint32_t n = 0; n < num; ++n) {
+            std::memcpy(g_vu1_mem + (at & 1023u) * 16, data + n * 16, 16);
+            ++at;
+            if (skip && ++cycle >= wl) {
+                at += skip;
+                cycle = 0;
+            }
+        }
+        break;
+    }
+    case gs::queue::kExecUnpackLanes:
+        for (std::uint32_t n = 0; n < arg0; ++n) {
+            LaneWrite w;
+            std::memcpy(&w, data + n * sizeof w, sizeof w);
+            for (std::uint32_t j = 0; j < 4; ++j)
+                if (w.mask & (1u << j)) std::memcpy(g_vu1_mem + (w.index & 1023u) * 16 + j * 4, &w.value[j], 4);
+        }
+        break;
+    case gs::queue::kExecCapture: g_captured[arg0 & 1u] = vu::tpc(1); break;
+    case gs::queue::kExecRun: {
+        vu::set_tops(arg1 & 0xFFFFu, arg1 >> 16);
+        const vu::SplitTimer timed{vu::g_vurun_ns};
+        vu::run(1, arg0 & 0x80000000u ? g_captured[arg0 & 1u] : arg0);
+        break;
+    }
+    case gs::queue::kExecPath3Mask: gif::set_path3_masked(arg0 != 0); break;
+    case gs::queue::kExecMpg: {
+        bool changed = false;
+        for (std::uint32_t i = 0; i < arg1; ++i) {
+            std::uint8_t *at = g_vu1_code + ((arg0 * 8u + i * 8u) & 16383u);
+            if (std::memcmp(at, data + i * 8, 8) == 0) continue;
+            std::memcpy(at, data + i * 8, 8);
+            changed = true;
+        }
+        if (changed) vu::code_changed(1);
+        break;
+    }
+    case gs::queue::kExecDirect: gif::transfer(2, data, arg0); break;
+    default: break;
+    }
+    (void)bytes;
+}
+
 }
 
 namespace ps2::vif {
 
 void state(ps2::state::Stream &s) {
+    if (!s.loading()) flush_vu(1);
     s.tag("vif");
     for (Unit *u : {&g_units[0], &g_units[1], &g_vu_side}) {
         s.pod(u->stat);

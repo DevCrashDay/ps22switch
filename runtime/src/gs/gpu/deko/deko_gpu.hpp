@@ -16,13 +16,22 @@ namespace ps2::gs::gpu::deko {
 
 // The image formats gpu.cpp asks for. (Colour and depth targets, R32F for the depth upload, RGBA8Uint for the frame the compute
 // renderer keeps, RGBA8Unorm for the display.)
+// For the log: time the CPU spent waiting for the GPU, how often it waited, and how many readbacks were asked for.
+inline std::uint64_t g_wait_us = 0, g_wait_count = 0, g_read_count = 0;
+
 enum class Format { Rgba8Unorm, Rgba8Uint, R32Float, Depth32Float };
 
 // The deko3d format of one of those, or DkImageFormat_None for a format this layer does not know.
 DkImageFormat image_format(Format format);
 
 // A page-aligned memory block: the CPU address, the GPU address and the size, for the same bytes.
+// A block whose last owner let go: destroyed only after the GPU has finished every submission that may use it.
+void retire(dk::UniqueMemBlock &&block);
+
 struct Memory {
+    ~Memory() {
+        if (block) retire(static_cast<dk::UniqueMemBlock &&>(block));
+    }
     dk::UniqueMemBlock block;
     std::uint8_t *cpu = nullptr;
     DkGpuAddr gpu = 0;
@@ -46,7 +55,7 @@ struct Image {
 class Gpu {
 public:
     ~Gpu();
-    bool open(std::uint32_t command_bytes = 1 << 20);
+    bool open(std::uint32_t command_bytes = 4 << 20);  // the frame's list also records one copy per queue write
     void close();
 
     dk::Device device() const { return m_device; }
@@ -93,6 +102,7 @@ public:
     // Blocks until a back buffer is free. nullptr when the swap chain is not usable (the caller then draws nowhere).
     std::shared_ptr<Image> acquire();
     void present();
+    std::shared_ptr<Image> current() const { return m_slot < 0 ? nullptr : m_images[m_slot]; }
     std::uint32_t width() const { return m_width; }
     std::uint32_t height() const { return m_height; }
 

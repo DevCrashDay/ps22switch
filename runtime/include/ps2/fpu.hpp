@@ -131,10 +131,18 @@ inline std::uint32_t min(std::uint32_t a, std::uint32_t b) {
     return (x < 0 && y < 0) ? (x > y ? a : b) : (x < y ? a : b);
 }
 
-// The vector units' MAX and MINI keep the key() order: emulators disagree on their -0 behaviour and no hardware test
-// covers it, and the games that already run were brought up with this.
-inline std::uint32_t vu_max(std::uint32_t a, std::uint32_t b) { return key(a) >= key(b) ? a : b; }
-inline std::uint32_t vu_min(std::uint32_t a, std::uint32_t b) { return key(a) <= key(b) ? a : b; }
+// The vector units' MAX and MINI keep the key() order for the zeros: emulators disagree on their -0 behaviour and no hardware test
+// covers it, and the games that already run were brought up with this (-0 and +0 are equal, the first operand wins).
+// Denormals are NOT flushed in this order: they compare by their bits like any other number and come out as they went in. Tekken 5
+// builds its GIF tags with `MAXi vf1, vf00, I` after a LOI of a small integer (3, 14: denormals as floats), and a flush to zero
+// there made every tag empty (a fight drawn as colour noise). Order of the result, not of the arithmetic: ADD, MUL and the like
+// still flush their inputs.
+inline std::int32_t order_key(std::uint32_t x) {
+    const auto magnitude = static_cast<std::int32_t>(x & kAbs);
+    return (x & kSign) ? -magnitude : magnitude;
+}
+inline std::uint32_t vu_max(std::uint32_t a, std::uint32_t b) { return order_key(a) >= order_key(b) ? a : b; }
+inline std::uint32_t vu_min(std::uint32_t a, std::uint32_t b) { return order_key(a) <= order_key(b) ? a : b; }
 
 inline std::uint32_t to_fixed(std::uint32_t x, int fraction) {
     const int e = static_cast<int>(exponent(x)) + fraction;
@@ -152,7 +160,14 @@ inline std::uint32_t from_fixed(std::int32_t v, int fraction) {
 }
 
 inline std::uint32_t cvt_w_s(std::uint32_t x) { return to_fixed(x, 0); }
+#if defined(__aarch64__) && !defined(PS2_FAST_EE_FLOAT)
+#define PS2_FAST_EE_FLOAT 1
+#endif
+#ifdef PS2_FAST_EE_FLOAT
+inline std::uint32_t cvt_s_w(std::uint32_t v) { return std::bit_cast<std::uint32_t>(static_cast<float>(static_cast<std::int32_t>(v))); }
+#else
 inline std::uint32_t cvt_s_w(std::uint32_t v) { return from_fixed(static_cast<std::int32_t>(v), 0); }
+#endif
 
 // The Emotion Engine's own FPU (COP1), as the hardware tests show it. The functions above are shared with the vector
 // units, whose arithmetic differs in the last bit and in the flags, so they stay as they are. Here:
@@ -239,6 +254,32 @@ inline Value negated(Value v) {
     return v;
 }
 
+// PS2_FAST_EE_FLOAT: the host's FPU instead of the exact model above and below (round to nearest, not the console's last bit). Only the
+// ends of the range are put right: too large gives the largest finite number, too small a zero.
+#if defined(__aarch64__) && !defined(PS2_FAST_EE_FLOAT)
+#define PS2_FAST_EE_FLOAT 1
+#endif
+#ifdef PS2_FAST_EE_FLOAT
+// an operand as the console reads it: a denormal is a zero, and there is no infinity or NaN (cut at the largest finite number)
+inline float host(std::uint32_t x) {
+    const std::uint32_t m = x & kAbs;
+    return std::bit_cast<float>(m < 0x00800000u ? (x & kSign) : m > 0x7F7FFFFFu ? ((x & kSign) | 0x7F7FFFFFu) : x);
+}
+inline std::uint32_t settle(std::uint32_t &fcr, float r) {
+    const auto x = std::bit_cast<std::uint32_t>(r);
+    const std::uint32_t e = x & 0x7F800000u;
+    if (e == 0x7F800000u) [[unlikely]] {
+        fcr |= kFlagOverflow;
+        return (x & kSign) | 0x7F7FFFFFu;
+    }
+    return e ? x : (x & kSign);
+}
+inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(a) + host(b)); }
+inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(a) - host(b)); }
+inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(a) * host(b)); }
+inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(acc) + host(a) * host(b)); }
+inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(acc) - host(a) * host(b)); }
+#else
 inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     return pack(fcr, add_value(unpack(a), unpack(b)));
 }
@@ -254,6 +295,7 @@ inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a
 inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
     return pack(fcr, add_value(unpack(acc), negated(mul_value(a, b))));
 }
+#endif
 
 // Quotient of two non-zero numbers, rounded to nearest (ties to even).
 inline std::uint32_t divide(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
@@ -287,7 +329,11 @@ inline std::uint32_t div(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
         return sign | kAbs;
     }
     if (!(a & kAbs)) return sign;
+#ifdef PS2_FAST_EE_FLOAT
+    return settle(fcr, host(a) / host(b));
+#else
     return divide(fcr, a, b);
+#endif
 }
 
 // Square root of the absolute value, rounded to nearest; a negative operand raises the invalid flag.
@@ -295,6 +341,9 @@ inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
     if ((x & kSign) && exponent(x)) fcr |= kFlagInvalid;
     x = flush(x) & kAbs;
     if (!x) return 0;
+#ifdef PS2_FAST_EE_FLOAT
+    return settle(fcr, std::sqrt(host(x)));
+#endif
     const int e = static_cast<int>(exponent(x)) - 127;
     const std::uint64_t n = static_cast<std::uint64_t>(mantissa(x)) << ((e & 1) ? 24 : 23);
     int re = e >> 1;
@@ -318,9 +367,14 @@ inline std::uint32_t rsqrt(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b)
         fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
         return (a & kSign) | kAbs;
     }
+#ifdef PS2_FAST_EE_FLOAT
+    if (!(a & kAbs)) return a & kSign;
+    return settle(fcr, host(a) / std::sqrt(host(b & kAbs)));
+#else
     const std::uint32_t root = sqrt(fcr, b);
     if (!(a & kAbs)) return a & kSign;
     return pack(fcr, mul_value(a, divide(fcr, kOne, root), false));
+#endif
 }
 
 }
