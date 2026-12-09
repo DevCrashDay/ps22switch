@@ -1215,7 +1215,7 @@ void wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder p, std::uin
     if (first != ~0u) {
         WGPUDeviceImpl *d = p->encoder->device;
         const std::uint32_t last = d->time_mark(cmd);
-        if (last != ~0u) d->timing.passes[d->timing.at].push_back({"dispatch " + p->pipeline->entry_point, first, last});
+        if (last != ~0u) d->timing.passes[d->timing.at].push_back({"dispatch " + p->pipeline->entry_point + " 2^" + std::to_string(32 - __builtin_clz(x * y * z | 1u)) + " groups", first, last});
     }
 }
 
