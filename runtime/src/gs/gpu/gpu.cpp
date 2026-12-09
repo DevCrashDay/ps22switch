@@ -7229,10 +7229,9 @@ void draw_tris(const State &st, const Vertex *tris, int tri_count, const std::ui
             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
             const int tex_w = std::max(1 << tw, static_cast<int>(w[18] >> 16) + 1), tex_h = std::max(1 << th, static_cast<int>(w[19] >> 16) + 1);
             cache.tex = region(w[12], w[13], w[14], 0, 0, tex_w - 1, tex_h - 1);
-            if (cache.mip_top) {
-                const Range levels = mip_range(w, cache.mip, cache.mip_top);
-                cache.tex.add(levels.lo, levels.hi);
-            }
+            cache.mip_levels[0] = cache.tex;
+            for (std::uint32_t n = 1; n <= cache.mip_top; ++n)
+                cache.mip_levels[n] = mip_level_range(w, cache.mip, n);
         }
     }
     const std::uint32_t *setup = cache.setup;
@@ -7352,21 +7351,24 @@ void draw_tris(const State &st, const Vertex *tris, int tri_count, const std::ui
             }
             if (flags & 2u) {
                 const std::uint8_t tplanes = psm_planes(setup[14]);
-                if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
-                    bool known = false;
-                    for (std::size_t j = 0; j < g_batch_reads.size(); ++j) {
-                        if (g_batch_reads[j].lo <= tex.lo && tex.hi <= g_batch_reads[j].hi) {
-                            g_batch_read_planes[j] |= tplanes;
-                            known = true;
-                            break;
+                for (std::uint32_t n = 0; n <= cache.mip_top; ++n) {
+                    const Range &rd = cache.mip_top ? cache.mip_levels[n] : tex;
+                    if (g_batch_reads.empty() || g_batch_reads.back().lo != rd.lo || g_batch_reads.back().hi != rd.hi) {
+                        bool known = false;
+                        for (std::size_t j = 0; j < g_batch_reads.size(); ++j) {
+                            if (g_batch_reads[j].lo <= rd.lo && rd.hi <= g_batch_reads[j].hi) {
+                                g_batch_read_planes[j] |= tplanes;
+                                known = true;
+                                break;
+                            }
                         }
+                        if (!known) {
+                            g_batch_reads.push_back(rd);
+                            g_batch_read_planes.push_back(tplanes);
+                        }
+                    } else {
+                        g_batch_read_planes.back() |= tplanes;
                     }
-                    if (!known) {
-                        g_batch_reads.push_back(tex);
-                        g_batch_read_planes.push_back(tplanes);
-                    }
-                } else {
-                    g_batch_read_planes.back() |= tplanes;
                 }
             }
             b.prims.reserve(static_cast<std::size_t>(tri_count - i) * kPrimWords);
