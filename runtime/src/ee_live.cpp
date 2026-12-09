@@ -80,6 +80,7 @@ struct BgJob {
     bool quick = false;                   // built with little optimisation (State::quick_flags): the game may be about to wait for it
     bool upgrade = false;                 // the window has a quick library already: this one is the same code with the normal flags
     bool sparse = false;                  // a loaded program (not a window): checked by the first words of its functions
+    bool focused = false;                 // focused miss upgrade: translate only what `entries` reach, not the whole window
     std::vector<std::uint32_t> candidates;   // pointers into the image that were found in memory when the quick library was made
     std::vector<std::uint32_t> entries;      // the entry points the quick library was made from (the worker adds the ones it found itself)
     std::set<std::uint32_t> accepted;        // the entries that turned out to be code (filled in by the worker)
@@ -129,6 +130,7 @@ struct State {
     std::vector<std::string> quick_flags; // for the first translation of a window, which the game waits for: fast to compile, slower code
     bool two_step = false;                // quick_flags differ from flags: such a library is followed by one made with flags, in the background
     std::set<std::string> fast;           // window images whose whole library is a quick one, still to be made again (marker files)
+    std::set<std::string> reused_upgrades;  // rank-0 source modules already queued for a background -O1 upgrade on reuse
     std::atomic<int> priority_work{0};    // stops and background builds the game may wait for: the builds that only improve code hold back meanwhile
     std::size_t jobs = 4;                 // compiler processes at a time for a background build
     std::size_t jobs_now = 4;             // for a build the game waits for: every processor thread there is
@@ -1152,7 +1154,8 @@ bool has_entry(const ps2::ModuleInfo &m, std::uint32_t pc) {
 
 // A miss at pc: when a module translated earlier (this run, or a library of the cache) has pc and its code there is word for word what memory
 // holds, a view of it serves pc and the game goes on with no translation. `where` names the image for the log line.
-bool reuse_for_miss(std::uint32_t pc, const std::string &where) {
+// If `reused_rank` / `reused_source` are non-null, writes the rank (0 = quick -O0, 1 = optimized -O1) and source module name.
+bool reuse_for_miss(std::uint32_t pc, const std::string &where, int *reused_rank = nullptr, std::string *reused_source = nullptr) {
     if (!g->reuse || pc & 3u || g->views.size() >= kMaxViews) return false;
     const auto began = Clock::now();
     std::size_t tried = 0;
@@ -1169,6 +1172,8 @@ bool reuse_for_miss(std::uint32_t pc, const std::string &where) {
         if (plan.switches) std::snprintf(switches, sizeof switches, ", %zu of its %zu switches bounded by their code", plan.bounded, plan.switches);
         const std::string source = c.module->name;
         if (!add_view(*c.module, c.rank, std::move(plan), source) || !ps2::has_code(pc)) return false;
+        if (reused_rank) *reused_rank = c.rank;
+        if (reused_source) *reused_source = source;
         say("no translated code at 0x%08X (%s): the code there is word for word what %s was translated from, its translation is used again (%zu of its %zu entries, %zu words checked%s, %.1f ms): the game goes on", pc, where.c_str(), source.c_str(), entries, of, words,
             switches, lb::seconds_since(began) * 1e3);
         return true;
@@ -1276,11 +1281,11 @@ void worker_main() {
         request.base = job->base;
         request.image = job->image;
         request.name = job->name;
-        request.focused = false;   // a first translation: all of the window
+        request.focused = job->focused;
         request.sparse_checks = job->sparse;
         request.candidates = job->candidates;
         request.entries = job->entries;
-        add_window_entries(request, job->static_calls, job->known_entries);
+        if (!request.focused) add_window_entries(request, job->static_calls, job->known_entries);
         const Built built = g->quitting.load() || job->cancel.load() ? Built{} : build_library(request, "the window " + job->name, true, &job->urgent, &job->cancel, job->quick, job->upgrade);
         job->timing = built.timing;
         job->files = built.files;
@@ -1326,12 +1331,11 @@ void enqueue(const std::shared_ptr<BgJob> &job) {
     {
         std::lock_guard lock(g->mutex);
         // A build the game may wait for goes in front of the ones that only improve code.
-        if (job->upgrade) g->queue.push_back(job);
-        else {
-            auto at = g->queue.begin();
-            while (at != g->queue.end() && !(*at)->upgrade) ++at;
-            g->queue.insert(at, job);
-        }
+        // Among upgrades, newest goes first (LIFO) so the currently active level overlay
+        // upgrades to -O1 immediately instead of waiting behind old boot/menu overlays.
+        auto at = g->queue.begin();
+        while (at != g->queue.end() && !(*at)->upgrade) ++at;
+        g->queue.insert(at, job);
         if (!g->worker_started) {
             g->worker_started = true;
             std::thread(worker_main).detach();
@@ -1348,10 +1352,10 @@ void enqueue(const std::shared_ptr<BgJob> &job) {
 // `candidates` and `entries` are what the quick library was made from, and `quick_accepted` the entries it serves: the better library is
 // made from the same, and it only replaces the quick one (the marker is cleared) when it serves all of them (finish_background).
 void queue_upgrade(std::uint32_t base, const std::string &name, std::vector<std::uint8_t> image, bool sparse = false, std::vector<std::uint32_t> candidates = {}, std::vector<std::uint32_t> entries = {},
-                   std::set<std::uint32_t> quick_accepted = {}) {
-    if (!g->two_step || !g->background || !g->fast.count(name) || g->bg_failures >= 2) return;
+                   std::set<std::uint32_t> quick_accepted = {}, bool focused = false) {
+    if (!g->two_step || !g->background || (!focused && !g->fast.count(name)) || g->bg_failures >= 2) return;
     for (const std::shared_ptr<BgJob> &j : g->active)
-        if (j->upgrade && j->name == name) return;
+        if (j->upgrade && j->name == name && j->focused == focused && (!focused || j->entries == entries)) return;
     auto job = std::make_shared<BgJob>();
     job->base = base;
     job->image = std::move(image);
@@ -1359,6 +1363,7 @@ void queue_upgrade(std::uint32_t base, const std::string &name, std::vector<std:
     job->frame = ps2::frame_count();
     job->upgrade = true;
     job->sparse = sparse;
+    job->focused = focused;
     job->candidates = std::move(candidates);
     job->entries = std::move(entries);
     job->quick_accepted = std::move(quick_accepted);
@@ -1403,9 +1408,11 @@ void finish_background(const std::shared_ptr<BgJob> &job) {
             say("the library of window 0x%08X (image %s) made with the normal flags lacks %zu of the %zu entries of the quick one: the quick library stays in use for them and the image still counts as quick", job->base, job->name.c_str(), missing, job->quick_accepted.size());
             return;
         }
-        g->fast.erase(job->name);
-        write_marker(job->name, false);
-        refresh_views(job->name);
+        if (!job->focused) {
+            g->fast.erase(job->name);
+            write_marker(job->name, false);
+            refresh_views(job->name);
+        }
         say("switched in the library of window 0x%08X (image %s, %u KiB) made with the normal flags: %.1f s after the quick one (translate %.1f, compile %.1f, link %.1f), %zu instructions, %zu files", job->base, job->name.c_str(), size / 1024,
             lb::seconds_since(job->queued), job->timing.generate, job->timing.compile, job->timing.link, job->code, job->files);
         return;
@@ -1873,8 +1880,9 @@ std::vector<std::uint32_t> pointers_into(std::uint32_t base, std::uint32_t size)
     found.erase(std::remove_if(found.begin(), found.end(), [&](std::uint32_t target) {
         std::uint32_t word;
         std::memcpy(&word, g_ram + target, 4);
-        return word == 0 || ps2::has_code(target);
+        return word == 0;
     }), found.end());
+    ps2::filter_served_addrs(found, base, size, false);
     return found;
 }
 
@@ -1926,7 +1934,7 @@ std::vector<std::uint32_t> served_calls(const std::vector<std::uint8_t> &image, 
     }
     std::sort(targets.begin(), targets.end());
     targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
-    targets.erase(std::remove_if(targets.begin(), targets.end(), [](std::uint32_t t) { return !ps2::has_code(t); }), targets.end());
+    ps2::filter_served_addrs(targets, base, static_cast<std::uint32_t>(image.size()), true);
     return targets;
 }
 
@@ -2056,7 +2064,24 @@ bool translate_missing(std::uint32_t pc) {
 
     // The same code as an image translated before, under another name (the game changed data in the window, or loaded the same file over
     // other leftovers): its translation serves again, nothing is translated.
-    if (reuse_for_miss(pc, std::string(region ? "program code at 0x" : flat ? "loaded code at 0x" : "window 0x") + lb::hex(base, 8) + ", image " + name)) return true;
+    // If the reused module is still an unoptimized quick (-O0, rank 0) library loaded from an earlier session whose background upgrade
+    // never finished, queue one background -O1 upgrade per source module so the game does not stay permanently stuck on -O0 code.
+    int reused_rank = 1;
+    std::string reused_source;
+    if (reuse_for_miss(pc, std::string(region ? "program code at 0x" : flat ? "loaded code at 0x" : "window 0x") + lb::hex(base, 8) + ", image " + name, &reused_rank, &reused_source)) {
+        if (reused_rank == 0 && g->two_step && g->background && !region && g->reused_upgrades.insert(reused_source).second) {
+            recomp::LiveRequest up;
+            up.base = base;
+            up.image = image;
+            up.name = name;
+            up.entries.push_back(pc);
+            std::size_t sc = 0, ke = 0;
+            add_window_entries(up, sc, ke);
+            g->fast.insert(name);
+            queue_upgrade(base, name, std::move(image), flat, pointers_into(base, size), std::move(up.entries), {}, false);
+        }
+        return true;
+    }
 
     // The window settled a while ago and its translation is under way in the background: wait for the rest of it.
     if (!region && !flat && use_background(pc, base, name)) {
@@ -2084,6 +2109,8 @@ bool translate_missing(std::uint32_t pc) {
     request.image = image;
     request.name = name;
     request.focused = region || whole_done || partly || force_focus;
+    // Loaded code keeps the sparse checks (the first words of its entries): with every word checked, a few changed data words in a big
+    // overlay take its whole library out of use (Metal Gear Solid 3: 29 of 543172 words, then a new 30 s stop).
     request.sparse_checks = flat;
     if (region) limit_to_new_code(request, {pc});
     if (partly) request.served = served_calls(request.image, base);
@@ -2093,8 +2120,9 @@ bool translate_missing(std::uint32_t pc) {
     if (region) request.candidates = function_starts(std::move(request.candidates));
     const double pointers_s = lb::seconds_since(pointers_began);
     // The first translation of a whole window is the long one: it is compiled with little optimisation (the game waits for it), and the
-    // same code is made again with the normal flags in the background afterwards. Single functions (the focused ones) are small: normal flags.
-    const bool quick = !request.focused && g->two_step;
+    // same code is made again with the normal flags in the background afterwards. Large flat loaded-code regions (e.g. Ratchet: Deadlocked's
+    // 4 MiB level/station overlay) can also reach hundreds of functions on a focused miss, so use two-step for flat focused misses too.
+    const bool quick = (!request.focused || flat) && g->two_step;
     request.entries.push_back(pc);
     std::size_t static_calls = 0, known_entries = 0;
     // An image that is translated as a whole now: the calls the program itself makes into the window, and what entries.txt knows of this
@@ -2141,7 +2169,10 @@ bool translate_missing(std::uint32_t pc) {
         write_marker(name, quick);
     }
     if (!flat) remember(name, base, image, {pc}, region);   // a loaded program is not an overlay of the build: eerecomp checks those word for word
-    if (quick) queue_upgrade(base, name, std::move(image), flat, std::move(request.candidates), std::move(request.entries), std::move(built.generated.accepted));
+    if (quick) {
+        g->reused_upgrades.insert(name);
+        queue_upgrade(base, name, std::move(image), flat, std::move(request.candidates), std::move(request.entries), std::move(built.generated.accepted), request.focused);
+    }
     return true;
 }
 

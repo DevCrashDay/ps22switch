@@ -282,6 +282,13 @@ function Get-InstallProblem {
     if ($Root.Length -gt 90) {
         return "The path of this folder is too long for the build tools (Windows stops at 260 characters):`n$Root`nPlease move the whole app folder to a short path such as C:\PS2Native, then start it again."
     }
+    # The build runs in Git Bash and CMake/Ninja. An apostrophe, &, ( ), $, a backtick, a comma, a space and any
+    # letters work in the folder name (tests/odd_path.py). These do not: a ; (it splits the PATH, and bash.exe cannot even start), a %
+    # (cmd.exe expands it in every link command), and [ ] (CMake finds no compiler id when it is started from bash in such a folder).
+    $bad = @(foreach ($ch in ';', '%', '[', ']') { if ($Root.Contains($ch)) { $ch } })
+    if ($bad.Count -gt 0) {
+        return "The name of this folder has a character the build tools cannot handle ($($bad -join ' ')):`n$Root`nPlease move the whole app folder to a folder whose path has none of them, such as C:\PS2Native, then start it again."
+    }
     $null
 }
 
@@ -472,6 +479,19 @@ $UpdateDir = Join-Path $Root 'tools\update'
 $CheckLimitSec = 10
 $CheckCompareLimitSec = 40
 $UpdateKeep = @('games', 'tools', 'build', 'generated', 'isos', 'third_party', 'wt', 'logs', 'downloads', '.git')
+# Subdirectories under tools\ that belong to the player's local install (downloaded compilers/python and the updater's own
+# staging area). Any other entry shipped inside tools\ (such as tools\ps2_disc_toolkit) is repo-tracked and updated normally.
+$UpdateToolsKeep = @('portable', 'update')
+
+function Test-UpdateKept([string]$rel) {
+    $norm = $rel.Replace('/', '\').ToLower()
+    if ($UpdateKeep -contains $norm) { return $true }
+    if ($norm -like 'tools\*') {
+        $sub = $norm.Substring(6).Split('\')[0]
+        if ($UpdateToolsKeep -contains $sub) { return $true }
+    }
+    $false
+}
 
 function Get-InstalledVersion {
     $file = Join-Path $UpdateDir 'installed.txt'
@@ -582,7 +602,9 @@ try {
         $sh.Sha = $newest
         $installed = ''
         try { $installed = (Get-Content -LiteralPath (Join-Path $dir 'installed.txt') -Raw).Trim() } catch { }
-        if ($installed -eq $newest) { $sh.Result = 'current'; return }
+        # Earlier versions of the updater skipped tools\ completely, leaving installs upgraded from v0.0.5 without
+        # tools\ps2_disc_toolkit even when installed.txt matched main. Fall through to the tree check if it is missing.
+        if ($installed -eq $newest -and (Test-Path -LiteralPath (Join-Path $root 'tools\ps2_disc_toolkit\cli.py') -PathType Leaf)) { $sh.Result = 'current'; return }
         # Not the version this app recorded (or none): are the files the same as the newest version's anyway?
         $tree = (Get-Text "$api/git/trees/${newest}?recursive=1" 'application/vnd.github+json') | ConvertFrom-Json
         $sh.Phase = 'compare'   # the network part is over; hashing the own files is not held to the short limit
@@ -726,10 +748,19 @@ function Install-Update([string]$sha) {
     if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
     New-Item -ItemType Directory -Force -Path $old | Out-Null
     $newNames = @(Get-ChildItem -LiteralPath $new -Force | ForEach-Object { $_.Name } | Where-Object { $UpdateKeep -notcontains $_.ToLower() })
+    # tools\ is kept at the top level so tools\portable and tools\update stay untouched, while repo-tracked entries
+    # inside tools\ (e.g. tools\ps2_disc_toolkit) are installed and replaced individually.
+    $newTools = Join-Path $new 'tools'
+    if (Test-Path -LiteralPath $newTools -PathType Container) {
+        $newNames += @(Get-ChildItem -LiteralPath $newTools -Force | Where-Object { $UpdateToolsKeep -notcontains $_.Name.ToLower() } | ForEach-Object { "tools\$($_.Name)" })
+    }
     $manifest = Join-Path $UpdateDir 'files.txt'
     $oldNames = @()
     try { if (Test-Path -LiteralPath $manifest) { $oldNames = @(Get-Content -LiteralPath $manifest | Where-Object { $_ }) } } catch { }
-    $gone = @($oldNames | Where-Object { ($newNames -notcontains $_) -and ($UpdateKeep -notcontains $_.ToLower()) -and (Test-Path -LiteralPath (Join-Path $Root $_)) })
+    $gone = @($oldNames | Where-Object { ($newNames -notcontains $_) -and (-not (Test-UpdateKept $_)) -and (Test-Path -LiteralPath (Join-Path $Root $_)) })
+    if (@($newNames + $gone | Where-Object { $_ -like 'tools\*' }).Count -gt 0) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $Root 'tools'), (Join-Path $old 'tools') | Out-Null
+    }
     $undo = New-Object 'Collections.Generic.List[object]'
     try {
         foreach ($name in $gone) {
@@ -970,8 +1001,12 @@ function Add-Button($parent, [string]$name, [string]$text, [int]$x, [int]$y, [in
     $button
 }
 
-# Our own small icon (a disc on a blue tile), drawn in code.
-function New-AppIcon {
+# The project's icon (the red crab, assets\icon.ico, all sizes from 16 to 256 px). When the file is missing or cannot be read (an
+# app folder that got only part of an update), the old small icon (a disc on a blue tile) is drawn in code instead.
+function New-AppIcon([string]$file = (Join-Path $Root 'assets\icon.ico')) {
+    if (Test-Path -LiteralPath $file -PathType Leaf) {
+        try { return New-Object Drawing.Icon($file) } catch { }
+    }
     $bmp = New-Object Drawing.Bitmap 32, 32
     $g = [Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = 'AntiAlias'

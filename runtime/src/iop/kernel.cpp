@@ -533,9 +533,24 @@ void move_hle_stubs(const std::vector<std::pair<std::uint32_t, std::uint32_t>> &
     }
 }
 
-void register_library(const std::string &name, std::uint32_t table) {
+bool register_library(const std::string &name, std::uint32_t table) {
+    const std::uint16_t new_ver = read16(table + 8);
+    if (const auto it = g_libraries.find(name); it != g_libraries.end()) {
+        const std::uint16_t old_ver = read16(it->second + 8);
+        if (old_ver >= new_ver) {
+            if (g_trace_modules) std::fprintf(stderr, "[iop] library %s v%04X already registered (v%04X at 0x%08X): refused\n", name.c_str(), new_ver, old_ver, it->second);
+            return false;
+        }
+    }
     g_libraries[name] = table;
     if (g_trace_modules) std::fprintf(stderr, "[iop] library %s at 0x%08X\n", name.c_str(), table);
+    return true;
+}
+
+void release_library(const std::string &name, std::uint32_t table) {
+    if (const auto it = g_libraries.find(name); it != g_libraries.end() && it->second == table) {
+        g_libraries.erase(it);
+    }
 }
 
 void register_hle_library(const std::string &name, std::uint32_t version) { g_hle_versions[name] = version; }
@@ -907,12 +922,20 @@ bool start_module(int id, const std::string &args, std::function<void(int, int)>
     }
     set_ram32(argv_at + 4u * static_cast<std::uint32_t>(argv.size()), 0);
 
-    const int tid = create_thread(entry, 0x4000u, kDefaultModulePriority, gp, 0x02000000u, 0);
+    // Real IOP LOADCORE runs module _start on a small temporary stack (4 KiB); keeping it at 4 KiB
+    // avoids overflowing tight IOP heap reservations (e.g. Ratchet: Deadlocked reserving top IOP RAM).
+    const int tid = create_thread(entry, 0x1000u, kDefaultModulePriority, gp, 0x02000000u, 0);
     Thread *t = thread(tid);
     t->on_exit = [id, tid, argv_at, done]() {
         const std::uint32_t result = thread(tid)->context.r[2];
         if (done) done(id, static_cast<int>(result));
         free(argv_at);
+        // Free the temporary module-start thread stack once _start returns so loading multiple
+        // modules does not leak IOP RAM (e.g. Ratchet: Deadlocked reserving top IOP RAM).
+        if (Thread *mt = thread(tid); mt && mt->stack) {
+            free(mt->stack);
+            mt->stack = 0;
+        }
         if (g_trace_modules) std::fprintf(stderr, "[iop] module %d started, result %d\n", id, static_cast<std::int32_t>(result));
         if ((result & 3u) == 1u) {
             const Module &m = g_modules[id];

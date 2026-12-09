@@ -137,7 +137,7 @@ else()
             set(live_hdr "${CMAKE_BINARY_DIR}/live_hdr_${hdr}.cpp")
             add_custom_command(OUTPUT "${live_hdr}"
                 COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/include/ps2/${hdr}.hpp -DOUT=${live_hdr} -DNAME=kLiveHdr${sym} -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-                DEPENDS runtime/include/ps2/${hdr}.hpp cmake/embed.cmake)
+                DEPENDS runtime/include/ps2/${hdr}.hpp cmake/embed.cmake VERBATIM)
             target_sources(ps2runtime PRIVATE "${live_hdr}")
         endforeach()
         # the compiler this runner was built with is the last place vu_live.cpp looks for one
@@ -232,6 +232,13 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(ps2iopcurrenttest PRIVATE ps2runtime)
     if(WIN32)
         target_link_libraries(ps2iopcurrenttest PRIVATE synchronization)
+    endif()
+    # loadcore RegisterLibraryEntries duplicate-version refusal (KE_LIBRARY_FOUND), no game needed: ninja ps2ioploadcoretest
+    add_executable(ps2ioploadcoretest EXCLUDE_FROM_ALL tests/iop_loadcore.cpp)
+    target_include_directories(ps2ioploadcoretest PRIVATE runtime/src)
+    target_link_libraries(ps2ioploadcoretest PRIVATE ps2runtime)
+    if(WIN32)
+        target_link_libraries(ps2ioploadcoretest PRIVATE synchronization)
     endif()
     # the emulation thread's big stack (host/big_stack_thread.hpp), no game and no runtime needed: ninja ps2bigstacktest
     add_executable(ps2bigstacktest EXCLUDE_FROM_ALL tests/big_stack.cpp)
@@ -374,11 +381,11 @@ elseif(EMSCRIPTEN OR EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
     set(PS2_GS_WGSL "${CMAKE_BINARY_DIR}/gs_wgsl.cpp")
     add_custom_command(OUTPUT "${PS2_GS_WGSL}"
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/gs.wgsl -DOUT=${PS2_GS_WGSL} -DNAME=kGsShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-        DEPENDS runtime/src/gs/gpu/gs.wgsl cmake/embed.cmake)
+        DEPENDS runtime/src/gs/gpu/gs.wgsl cmake/embed.cmake VERBATIM)
     set(PS2_BLIT_WGSL "${CMAKE_BINARY_DIR}/blit_wgsl.cpp")
     add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-        DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake)
+        DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake VERBATIM)
     # The experimental hardware drawing path (hwdraw*, hwcache*, hwstat*): off unless PS2_GPU_HW=1 is set. The browser build
     # compiles the three files as empty stubs and embeds none of its shaders.
     set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp runtime/src/gs/gpu/hwstat.cpp runtime/src/gs/gpu/hwcache.cpp)
@@ -386,15 +393,15 @@ elseif(EMSCRIPTEN OR EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
         set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
         add_custom_command(OUTPUT "${PS2_HW_WGSL}"
             COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-            DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
+            DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake VERBATIM)
         set(PS2_CACHE_WGSL "${CMAKE_BINARY_DIR}/cache_wgsl.cpp")
         add_custom_command(OUTPUT "${PS2_CACHE_WGSL}"
             COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwcache.wgsl -DOUT=${PS2_CACHE_WGSL} -DNAME=kCacheShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-            DEPENDS runtime/src/gs/gpu/hwcache.wgsl cmake/embed.cmake)
+            DEPENDS runtime/src/gs/gpu/hwcache.wgsl cmake/embed.cmake VERBATIM)
         set(PS2_HW_SYNC_WGSL "${CMAKE_BINARY_DIR}/hw_sync_wgsl.cpp")
         add_custom_command(OUTPUT "${PS2_HW_SYNC_WGSL}"
             COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw_sync.wgsl -DOUT=${PS2_HW_SYNC_WGSL} -DNAME=kHwSyncShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-            DEPENDS runtime/src/gs/gpu/hwdraw_sync.wgsl cmake/embed.cmake)
+            DEPENDS runtime/src/gs/gpu/hwdraw_sync.wgsl cmake/embed.cmake VERBATIM)
         list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" "${PS2_HW_SYNC_WGSL}" "${PS2_CACHE_WGSL}")
     endif()
     # The hardware rasterizer path (PS2_GS_HW=1, hw.wgsl, docs/switch-hw-renderer.md): the Switch's renderer. Its own symbol, apart from
@@ -693,6 +700,12 @@ if(NOT EMSCRIPTEN)
         target_link_libraries(ps2ipuoutendtest PRIVATE synchronization)
     endif()
     # a write that stops a running DMA channel clears only STR, so libmpeg's suspend and restart of a toIPU chain keeps it a chain (Baldur's Gate: Dark Alliance, Suikoden IV, no game needed): ninja ps2dmachcrstoptest
+    add_executable(ps2iosubwordw1ctest EXCLUDE_FROM_ALL tests/io_subword_w1c.cpp)
+    target_include_directories(ps2iosubwordw1ctest PRIVATE runtime/src)
+    target_link_libraries(ps2iosubwordw1ctest PRIVATE ps2runtime)
+    if(WIN32)
+        target_link_libraries(ps2iosubwordw1ctest PRIVATE synchronization)
+    endif()
     add_executable(ps2dmachcrstoptest EXCLUDE_FROM_ALL tests/dma_chcr_stop.cpp)
     target_include_directories(ps2dmachcrstoptest PRIVATE runtime/src)
     target_link_libraries(ps2dmachcrstoptest PRIVATE ps2runtime)
@@ -953,6 +966,15 @@ if(PS2_GENERATED)
         else()
             target_link_options(ps2run PRIVATE -Wl,--stack,16777216)
         endif()
+        # The program's icon (host/ps2run.rc: the crab of assets/icon.ico) for Explorer, shortcuts, the taskbar and the window.
+        # Only when a resource compiler is found (llvm-mingw has llvm-windres as windres) and the icon file is there, so a build
+        # without either still makes a working program, just without the icon.
+        include(CheckLanguage)
+        check_language(RC)
+        if(CMAKE_RC_COMPILER AND EXISTS "${CMAKE_SOURCE_DIR}/assets/icon.ico")
+            enable_language(RC)
+            target_sources(ps2run PRIVATE host/ps2run.rc)
+        endif()
         list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/third_party/sdl2")
         set(SDL2_NO_MWINDOWS ON)
     endif()
@@ -981,7 +1003,7 @@ if(PS2_GENERATED)
         else()
             target_link_libraries(ps2run PRIVATE SDL2::SDL2)
             if(WIN32)
-                add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
+                list(APPEND PS2_DLL_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL2::SDL2> $<TARGET_FILE_DIR:ps2run>)
             endif()
         endif()
         if(WIN32)
@@ -989,9 +1011,16 @@ if(PS2_GENERATED)
             # FXC otherwise. Not shipped with the source: each PC downloads it.
             foreach(dxc_dll dxcompiler.dll dxil.dll)
                 if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/dxc/${dxc_dll}")
-                    add_custom_command(TARGET ps2run POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/dxc/${dxc_dll}" $<TARGET_FILE_DIR:ps2run>)
+                    list(APPEND PS2_DLL_COPIES COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_SOURCE_DIR}/third_party/dxc/${dxc_dll}" $<TARGET_FILE_DIR:ps2run>)
                 endif()
             endforeach()
+            # The DLLs go next to ps2run.exe from a target of their own, not from a POST_BUILD step of ps2run: CMake joins post-build
+            # commands into the link command as a nested cmd.exe /C "..." line, and a folder name with & ( or ) in it breaks that
+            # nesting (the unquoted part reaches cmd.exe). A target of its own is one plain command line.
+            if(PS2_DLL_COPIES)
+                add_custom_target(ps2run_dlls ALL ${PS2_DLL_COPIES} VERBATIM)
+                add_dependencies(ps2run ps2run_dlls)
+            endif()
             # A window (GUI) program, so a double-click or a shortcut opens no console window (-mwindows; SDL2_NO_MWINDOWS above
             # keeps SDL's own package from adding it). The entry point still reaches main() in host/main.cpp, which gives stdout
             # and stderr back: a pipe or file of the parent as it is, else the console of the parent, else NUL.

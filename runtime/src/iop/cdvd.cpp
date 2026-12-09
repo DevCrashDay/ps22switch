@@ -55,6 +55,7 @@ struct CdState {
     std::int32_t read_timeout = 0;
     std::int32_t spin_control = 0;
     std::int32_t ee_call = 0;             // the EE's N command that runs (cdvdfsv tells it with code 0xFFFFFFF6)
+    std::uint32_t tray_check = 1;         // SCECdTrayCheck reports 1 once after boot/reset, then 0 (console CDVDMAN behavior)
 } g_cd;
 
 // The disc stream of the IOP library (sceCdSt*). A game's own IOP module (Robotech: Battlecry's vcIOPFile) streams music and
@@ -185,7 +186,12 @@ void install_cdvd() {
     });
     def("cdvdman", 12, "sceCdGetDiskType", [](Cpu &c) { c.r[2] = 0x14; });
     def("cdvdman", 13, "sceCdDiskReady", [](Cpu &c) { c.r[2] = 2; });
-    def("cdvdman", 14, "sceCdTrayReq", [](Cpu &c) { if (arg(c, 1)) write32(arg(c, 1), 0); c.r[2] = 1; });
+    def("cdvdman", 14, "sceCdTrayReq", [](Cpu &c) {
+        // Share the tray-check flag with cdvdfsv's EE S-command 5 via cd_tray_req().
+        const std::uint32_t traycnt = cd_tray_req(arg(c, 0));
+        if (arg(c, 1)) write32(arg(c, 1), traycnt);
+        c.r[2] = 1;
+    });
     def("cdvdman", 15, "sceCdStop", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 22, "sceCdRI", [](Cpu &c) {
         for (std::uint32_t i = 0; i < 8; ++i) write8(arg(c, 0) + i, 0);
@@ -313,6 +319,13 @@ void install_cdvd() {
     });
     def("cdvdman", 74, "sceCdPowerOff", [](Cpu &c) { c.r[2] = 1; });
     def("cdvdman", 75, "sceCdMmode", [](Cpu &c) { c.r[2] = 1; });
+    // #77 sceCdStSeekF (ps2sdk iop/cdvd/cdvdman/src/exports.tab, AFL-2.0): fast stream seek, same target LSN contract as #58 sceCdStSeek.
+    def("cdvdman", 77, "sceCdStSeekF", [](Cpu &c) {
+        if (trace_cd()) std::fprintf(stderr, "[cd] StSeekF %u (was at %u)\n", arg(c, 0), g_st.position);
+        g_st.position = arg(c, 0);
+        disc::ready(g_st.position, g_st.buffer_sectors ? g_st.buffer_sectors : 16u);
+        c.r[2] = 1;
+    });
     def("cdvdman", 78, "sceCdPOffCallback", [](Cpu &c) { c.r[2] = 0; });
     def("cdvdman", 83, "sceCdReadDvdDualInfo", [](Cpu &c) {
         write32(arg(c, 0), disc::layer1_start() ? 1u : 0u);
@@ -334,6 +347,15 @@ std::uint32_t cd_status() {
     const auto method = sif::held_method(0x80000595u);
     const bool reading = g_cd.busy || method == 0x01 || method == 0x09 || method == 0x0D;
     return reading ? 0x06u : 0x0Au;  // SCECdStatRead / SCECdStatPause
+}
+
+std::uint32_t cd_tray_req(std::uint32_t mode) {
+    // Only SCECdTrayCheck (2) reads and clears the one-shot post-boot/reset tray-change counter;
+    // SCECdTrayOpen (0) and SCECdTrayClose (1) leave it untouched and report 0.
+    if (mode != 2) return 0;
+    const std::uint32_t traycnt = g_cd.tray_check;
+    g_cd.tray_check = 0;
+    return traycnt;
 }
 
 }
@@ -363,6 +385,7 @@ void cdvd_state(ps2::state::Stream &s) {
     s.pod(g_cd.callback);
     s.pod(g_cd.error);
     s.vec(g_cd.sync_waiters);
+    if (s.loading()) g_cd.tray_check = 0;  // a state is made after the boot's first tray check
     if (s.version() >= 6) s.pod(g_st);
 }
 

@@ -318,6 +318,68 @@ bool has_code(std::uint32_t pc) {
     return instance_for(pc, true) != nullptr;
 }
 
+// Batch equivalent of has_code() for addresses inside [base, base + size).
+// Evaluates each covering fixed-base module's check words at most once instead of
+// once per address (and avoids per-address backward XFF scans), turning 20-45 s
+// quadratic stalls in ee_live::pointers_into() / served_calls() into <5 ms.
+void filter_served_addrs(std::vector<std::uint32_t> &addrs, std::uint32_t base, std::uint32_t size, bool keep_served) {
+    if (addrs.empty()) return;
+    const std::uint32_t end = base + size;
+    // Some module has no fixed base: such a module is only found by the header before it (see instance_for()).
+    const bool relocatable = std::any_of(g_modules.begin(), g_modules.end(), [](const ModuleInfo &m) { return !m.fixed_base; });
+    // Validate existing instances overlapping [base, end) once.
+    for (std::size_t k = 0; k < g_instances.size(); ++k) {
+        const Instance &i = g_instances[k];
+        if (i.base >= end || i.base + i.module->size <= base) continue;
+        if (!in_place(i)) {
+            g_instances.erase(g_instances.begin() + static_cast<std::ptrdiff_t>(k));
+            --k;
+        }
+    }
+    // Check each fixed-base module overlapping [base, end) at most once.
+    for (int rank = g_max_rank; rank >= 0; --rank) {
+        for (std::size_t k = 0; k < g_modules.size(); ++k) {
+            const ModuleInfo &m = g_modules[k];
+            if (g_ranks[k] != rank || !m.fixed_base) continue;
+            if (m.fixed_base >= end || m.fixed_base + m.size <= base) continue;
+            if (std::any_of(g_instances.begin(), g_instances.end(), [&](const Instance &i) { return i.module == &m; })) continue;
+            if (loaded_at(m, m.fixed_base)) add_instance(m.fixed_base, &m, rank, &g_soft[k]);
+        }
+    }
+    // Collect active instances overlapping [base, end).
+    std::vector<const Instance *> active;
+    for (const Instance &i : g_instances)
+        if (i.base < end && i.base + i.module->size > base) active.push_back(&i);
+
+    std::vector<std::uint8_t> served(addrs.size(), 0);
+    for (std::size_t n = 0; n < addrs.size(); ++n) {
+        const std::uint32_t pc = addrs[n];
+        const UnitInfo *u = unit_for(pc);
+        if (u && u->entries[(pc - u->base) >> 2] != 0) {
+            served[n] = 1;
+            continue;
+        }
+        for (const Instance *inst : active) {
+            if (pc - inst->base >= inst->module->size) continue;
+            const UnitInfo *mu = nullptr;
+            if (module_entry(*inst, pc, mu)) {
+                served[n] = 1;
+                break;
+            }
+        }
+    }
+    // A module without a fixed base (relocatable SNR2 / xff2) is only found by its header: ask has_code() for the addresses left, so the
+    // answer stays the per-address one. Games with code windows alone skip this (relocatable is false). It runs after the loop above
+    // because instance_for() adds and drops instances, which would leave the pointers in `active` dangling.
+    if (relocatable)
+        for (std::size_t n = 0; n < addrs.size(); ++n)
+            if (!served[n]) served[n] = has_code(addrs[n]);
+    std::size_t kept = 0;
+    for (std::size_t n = 0; n < addrs.size(); ++n)
+        if (static_cast<bool>(served[n]) == keep_served) addrs[kept++] = addrs[n];
+    addrs.resize(kept);
+}
+
 // ---------------------------------------------------------------------------------------------------------------- the interpreter (interp.cpp)
 
 namespace {
