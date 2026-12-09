@@ -139,7 +139,7 @@ struct WGPUDeviceImpl {
     unsigned staging_at = 0;
     std::uint32_t staging_used = 0;
     std::vector<PendingWrite> writes;
-    // PS2_DEKO_TIME=1: the GPU writes its clock at the start and end of every pass and of the frame's list. One half of the reports
+    // PS2_DEKO_TIME=1 (2 also times every compute dispatch on its own): the GPU writes its clock at the start and end of every pass and of the frame's list. One half of the reports
     // fills while the submission that wrote the other is read, once it has finished.
     static constexpr std::uint32_t kReports = 4096, kFrameReports = 3;  // per half; the first three: list start, copies done, list end
     struct TimedPass {
@@ -351,7 +351,7 @@ WGPUDeviceImpl::CommandSlot *WGPUDeviceImpl::take_slot() {
 }
 
 bool WGPUDeviceImpl::time_report(DkCmdBuf cmd, std::uint32_t slot) {
-    static const bool on = std::getenv("PS2_DEKO_TIME") && std::getenv("PS2_DEKO_TIME")[0] == '1';
+    static const bool on = std::getenv("PS2_DEKO_TIME") && (std::getenv("PS2_DEKO_TIME")[0] == '1' || std::getenv("PS2_DEKO_TIME")[0] == '2');
     if (!on) return false;
     if (!timing.reports) timing.reports = gpu.allocate(2 * kReports * 16, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
     if (!timing.reports) return false;
@@ -395,7 +395,7 @@ void WGPUDeviceImpl::time_collect() {
                          timing.list_ms / 120, timing.copy_ms / 120, timing.apart_ms / 120, timing.dropped);
             std::vector<std::pair<std::string, std::pair<double, std::uint32_t>>> order(timing.sums.begin(), timing.sums.end());
             std::sort(order.begin(), order.end(), [](const auto &a, const auto &b) { return a.second.first > b.second.first; });
-            for (std::size_t i = 0; i < order.size() && i < 12; ++i)
+            for (std::size_t i = 0; i < order.size() && i < 20; ++i)
                 std::fprintf(stderr, "[gputime]   %-40s %7.2f ms, %6.1f passes\n", order[i].first.c_str(), order[i].second.first / 120, order[i].second.second / 120.0);
             timing.sums.clear();
             timing.list_ms = timing.copy_ms = timing.apart_ms = 0.0;
@@ -1205,10 +1205,18 @@ void wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder p, std::uin
     static std::uint32_t dispatched = 0;
     if (first_of(dispatched, 24)) stage("dispatch: %ux%ux%u", x, y, z);
     DkCmdBuf cmd = p->encoder->commands;
+    // PS2_DEKO_TIME=2: every dispatch is timed on its own, listed as "dispatch <program>" next to the passes
+    static const bool each = std::getenv("PS2_DEKO_TIME") && std::getenv("PS2_DEKO_TIME")[0] == '2';
+    const std::uint32_t first = each ? p->encoder->device->time_mark(cmd) : ~0u;
     dkCmdBufDispatchCompute(cmd, x, y, z);
     // WebGPU: each dispatch sees what the one before it wrote.
     if (heavy_barrier()) dkCmdBufBarrier(cmd, DkBarrier_Full, 31u);
     else dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+    if (first != ~0u) {
+        WGPUDeviceImpl *d = p->encoder->device;
+        const std::uint32_t last = d->time_mark(cmd);
+        if (last != ~0u) d->timing.passes[d->timing.at].push_back({"dispatch " + p->pipeline->entry_point, first, last});
+    }
 }
 
 void wgpuComputePassEncoderEnd(WGPUComputePassEncoder p) {
