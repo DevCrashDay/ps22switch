@@ -1,6 +1,8 @@
 # PS2 Project State — Phase 1 (Tegra X1 quick wins & hardware-in-the-loop benchmarking)
 
-Updated: 2026-12-10. Repo: `ps22switch`, git HEAD `bc8888c` ("deko: name per-dispatch timings by workgroup count").
+Updated: 2026-12-11. Repo: `ps22switch`, git HEAD `9b8bfc9` (Phase 1 commit on branch
+`test-upstream-merge-2026-12`; parent `bc8888c` "deko: name per-dispatch timings by workgroup count").
+Post-commit fix (uncommitted at this writing): `runtime/src/vif.cpp` dry-follow row sync (below).
 Uncommitted working-tree changes at HEAD: `runtime/src/gs/gpu/gpu.cpp`, `hw.wgsl`, `deko/dksh_table.cpp`,
 `deko/wgpu_deko.cpp`, `vk/spirv_table.cpp`, `scripts/wgsl_dksh.py` (partial slot reload + experiments,
 details in `D:\ps2\optimization_plan.md`), plus this milestone's `host/main.cpp` RAM guard,
@@ -96,6 +98,12 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   the at-fpu autotests NRO from hbmenu in Applet Mode with the override **crashed the console
   (Atmosphere fatal error)** — deko3d allocations exceed the ~442 MiB pool, which is exactly
   why the guard refuses by default. Retry route: title takeover (hold R + launch a title).
+  **Refusal branch exercised (12-11)**: launched the autotests NRO from Album (Applet Mode
+  hbmenu) WITHOUT `PS2_ALLOW_LOW_RAM`: no Atmosphere fatal (uptime continuous), app exited
+  immediately (no `ps2run.log` created — guard fires before log init), display left black and
+  sys-autopilot's screenshot/FTP services wedged (physical power-cycle needed to revive them;
+  switch_error text itself not captured). Refusal works; error-screen rendering under applet
+  framebuffer is the remaining cosmetic gap.
   Pre-existing `__libnx_initheap` already adapts the GPU reserve by pool size (512 MiB vs 128 MiB).
 - 1.2 gsreplay capture/replay: **mechanics implemented, fidelity limited**. Capture:
   `PS2_GS_CAPTURE=<path>` (+`_FRAMES`/`_MAXMB` stops) taps the render ring consumer-side in
@@ -155,6 +163,14 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   `/switch/ps22switch/at-simd/`): **6/6 PASS** (arithmetic/compare/funnel/logic/muldiv/shuffle;
   the three DIFFs were `[present]`/`[waits]` log-splice artifacts only — normalized comparison
   identical). Hardware suite tally now **15/55** (9 FPU + 6 SIMD); 40 cases remain.
+  **Full suite completed (12-11)**: remaining 40 built (`ph35_build_rest.sh`) and run
+  (`ph36_suitebatch.py`): final tally **53 PASS / 2 DIFF of 55** (see Exit gate below).
+  `dma/vif-stmod` hardware-only DIFF root-caused + fixed: EE dry-follow shadow (`g_units[1]`)
+  never executed mode≥2 unpacks, so its VIF1 row registers stayed stale while the VU thread's
+  copy advanced; `vif.cpp` dry branch now calls `unpack()` (which itself skips modes 0/1 when
+  dry) → PASS 134/134 on hardware + PC dma subset re-verified. Batch lessons: hbmenu sorts apps
+  by title (tile index depends on staged nro title), screenshots can be stale, ps2run.log pulls
+  race app exit (450 = locked).
 - 1.5 Baseline: **done** — fixed game scenes (table above) + PC suite 54 PASS / 1 DIFF
   (fetch via `autotests.py`; inputs now present under `isos/autotests/`).
 - Exit gate status: push/run/pull end-to-end ✅; HW suite on Switch **53 PASS / 2 DIFF of 55**
