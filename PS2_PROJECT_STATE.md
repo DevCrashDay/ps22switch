@@ -139,18 +139,18 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   still black, so the remaining gap is elsewhere (likely deferred host-read copies in queue
   writes racing feeder arena reuse — a `wait_idle()` feeder sync deadlocked the display, reverted).
   Fidelity remains open; mechanics (capture/replay/CSV) verified. ph16 binary preserved.
-  **N-slot ring implemented (12-11, hardware verification pending console revival)**:
-  feeder fills `g_replay_slots[write % 3]` immutable snapshots (arena/shapes/params/commands/
-  hw_passes/blit), posts slot id in ring arg0; drawing thread swaps slot↔globals, submits,
-  bumps `g_replay_released`; feeder waits (bounded 60 s poll) for a free slot and drains at end.
-  This removes the pop-race by construction. Compile + `_start` verified.
-  **Hardware-verified mechanics, fidelity still open (12-11)**: replay completes 3600 presents
-  cleanly through the ring, but frames are pure black and lists measure 6.9 ms whole / 16.7 ms
-  apart vs 25.7 ms live. Pass-composition comparison (replay vs live heavy blocks): compute
-  upload 0.00 vs 5.10 ms, draw hw_vs+hw_fs_opaque 1.28 vs 10.17 ms, and untextured vs+fs draws
-  appear only in replay — upload source data / hw-slot texture state is live runtime state the
-  trace does not carry (guest-RAM staging). Next capture iteration must snapshot slot textures
-  or upload payloads; the ring itself is sound and retained.
+  **N-slot ring implemented + hardware-verified mechanically (12-11)**:
+  feeder fills `g_replay_slots[write % 3]` immutable snapshots, drawing thread swaps slot↔globals,
+  submits, bumps `g_replay_released`; feeder waits (bounded poll) for a free slot and drains at end.
+  Replay completes 3600 presents cleanly. Two findings along the way:
+  (1) the on-card trace copy was truncated/corrupt (67,137,260 vs 67,351,924 bytes; feeder
+  desynced from record 950) — re-uploaded hash-verified (arena checksums then match the file
+  1811/1811 submits);
+  (2) with a sound trace the replay renders geometry/subtitles but textures are garbled
+  (solid-color blocks) and lists measure ~6.9 ms whole vs 25.7 ms live, with compute-upload
+  passes absent (0.00 vs 5.10 ms live) and untextured fallback draws appearing — upload
+  source/staging state is still not carried by the trace. Next capture iteration must snapshot
+  upload payloads/slot textures; the ring itself is sound and retained.
 - 1.3 Reference traces: **partial, FLIP integrated (12-10)**. Fixed benchmark scenes (GoW2
   cutscene + Rhodes, T5 Practice Dragon's Nest) with screenshot verification are the de-facto
   reference set; PC PPM pairs via `PS2_GPU_BENCH_SHOT` + `hwdiff.py` exist. NVIDIA FLIP:
