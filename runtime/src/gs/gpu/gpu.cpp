@@ -1137,6 +1137,8 @@ struct CacheEntry {
 
 WGPUBuffer g_cache = nullptr;
 std::vector<std::uint32_t> g_cache_copy;
+bool g_cap2_on = false;  // GsCap2 (below) is recording: cache_insert() also notes its writes for the trace
+std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> g_cap_pending_inserts;  // (offset words, bytes) since the last noted submit
 std::deque<CacheEntry> g_cache_ring;
 std::unordered_multimap<std::uint64_t, CacheEntry *> g_cache_index;
 std::unordered_map<std::uint64_t, std::uint32_t> g_cache_seen;
@@ -1210,6 +1212,10 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
     g_cache_ring.push_back({key, offset, words, n, g_serial, ++g_cache_uids});
     g_cache_uid = g_cache_uids;
     g_cache_index.emplace(key, &g_cache_ring.back());
+    if (g_cap2_on) {
+        const auto begin = reinterpret_cast<const std::uint8_t *>(to);
+        g_cap_pending_inserts.emplace_back(offset, std::vector<std::uint8_t>(begin, begin + words * 4));
+    }
     g_cache_head += words;
     return true;
 }
@@ -5320,6 +5326,19 @@ struct GsCap2 {
         bytes += bytes_;
     }
     void put32(std::uint32_t v) { put(&v, 4); }
+    // GSR3 records: u32 type (0 = submit as in GSR2, 1 = cache insert {offset words, byte count, bytes}).
+    // Uploads flagged "in cache" read their pixels from g_cache, which GSR2 did not carry; the initial
+    // snapshot (whole host mirror) plus every insert since the last submit makes replay self-contained.
+    void put_insert(std::uint32_t offset_words, const void *data, std::size_t n) {
+        put32(1);
+        put32(offset_words);
+        put32(static_cast<std::uint32_t>(n));
+        put(data, n);
+    }
+    void flush_pending() {
+        for (auto &ins : g_cap_pending_inserts) put_insert(ins.first, ins.second.data(), ins.second.size());
+        g_cap_pending_inserts.clear();
+    }
     void note(bool present) {
         if (done) return;
         if (!started) {
@@ -5329,9 +5348,12 @@ struct GsCap2 {
             f = std::fopen(path, "wb");
             if (!f) { std::fprintf(stderr, "[gscap2] cannot open %s\n", path); done = true; return; }
             std::setvbuf(f, nullptr, _IOFBF, 1 << 20);
-            const char magic[4] = {'G', 'S', 'R', '2'};
+            const char magic[4] = {'G', 'S', 'R', '3'};
             std::fwrite(magic, 1, 4, f);
             bytes = 4;
+            g_cap2_on = true;
+            put_insert(0, g_cache_copy.data(), g_cache_copy.size() * 4);  // baseline before the first submit
+            flush_pending();
             const char *fr = std::getenv("PS2_GS_CAPTURE2_FRAMES");
             max_presents = fr ? static_cast<std::uint32_t>(std::atol(fr)) : 0;
             const char *mb = std::getenv("PS2_GS_CAPTURE2_MAXMB");
@@ -5340,6 +5362,8 @@ struct GsCap2 {
                          static_cast<unsigned long long>(max_bytes >> 20));
         }
         if (!f) return;
+        flush_pending();  // cache inserts since the last submit, ahead of the submit that uses them
+        put32(0);         // record type 0: submit (GSR3)
         const std::uint32_t flags = (present ? 1u : 0u) | (post::g_blit_pending ? 2u : 0u);
         put32(static_cast<std::uint32_t>(g_arena.size()));
         put32(static_cast<std::uint32_t>(g_shapes.words.used));
@@ -5377,6 +5401,7 @@ struct GsCap2 {
             std::fclose(f);
             f = nullptr;
             done = true;
+            g_cap2_on = false;
             std::fprintf(stderr, "[gscap2] done: %u presents, %llu bytes\n", presents, static_cast<unsigned long long>(bytes));
         }
     }
@@ -5397,6 +5422,7 @@ struct ReplaySlot {
     std::vector<std::array<std::uint32_t, kParamStride / 4>> params;
     std::vector<Command> commands;
     std::vector<HwPass> hw_passes;
+    std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> inserts;  // cache writes to apply before this submit
     std::uint32_t blit[8] = {};
     bool blit_pending = false;
 };
@@ -9010,6 +9036,8 @@ void gsreplay_submit(bool present, std::uint32_t slot_id) {
     std::swap(g_hw_passes, s.hw_passes);
     std::memcpy(post::g_blit, s.blit, sizeof s.blit);
     post::g_blit_pending = s.blit_pending;
+    if (g_cache)  // the cache inserts this submit's uploads read (GSR3; empty for GSR2 traces)
+        for (auto &ins : s.inserts) wt::write(g_queue, g_cache, static_cast<std::uint64_t>(ins.first) * 4, ins.second.data(), ins.second.size());
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     WGPUTextureView view = nullptr;
     WGPUTexture surface = nullptr;
@@ -9050,8 +9078,9 @@ bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path)
         return false;
     }
     char magic[4] = {};
-    if (std::fread(magic, 1, 4, f) != 4 || std::memcmp(magic, "GSR2", 4) != 0) {
-        std::fprintf(stderr, "[gsreplay2] %s is not a GSR2 trace\n", path);
+    const bool v3 = std::fread(magic, 1, 4, f) == 4 && std::memcmp(magic, "GSR3", 4) == 0;
+    if (!v3 && (std::memcmp(magic, "GSR2", 4) != 0)) {
+        std::fprintf(stderr, "[gsreplay2] %s is not a GSR2/GSR3 trace\n", path);
         std::fclose(f);
         return false;
     }
@@ -9081,10 +9110,29 @@ bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path)
         }
         return true;
     };
-    while (presents < frames) {
+    std::vector<std::pair<std::uint32_t, std::vector<std::uint8_t>>> pending_inserts;
+    bool bad_trace = false;
+    while (presents < frames && !bad_trace) {
+        if (v3) {
+            std::uint32_t type = 0;
+            if (!rd(&type, sizeof type)) {
+                std::fseek(f, 4, SEEK_SET);  // end of trace: loop it
+                pending_inserts.clear();
+                continue;
+            }
+            if (type == 1) {  // cache insert {offset words, byte count, bytes}
+                std::uint32_t io[2] = {};
+                if (!rd(io, sizeof io)) { bad_trace = true; break; }
+                std::vector<std::uint8_t> bytes(io[1]);
+                if (!rd(bytes.data(), io[1])) { bad_trace = true; break; }
+                pending_inserts.emplace_back(io[0], std::move(bytes));
+                continue;
+            }
+        }
         std::uint32_t hdr[7];
         if (!rd(hdr, sizeof hdr)) {
             std::fseek(f, 4, SEEK_SET);  // end of trace: loop it
+            pending_inserts.clear();
             continue;
         }
         const std::uint32_t arena_words = hdr[0], shapes_used = hdr[1], shapes_begin = hdr[2];
@@ -9157,6 +9205,8 @@ bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path)
         }
         std::memcpy(slot.blit, blit, sizeof blit);
         slot.blit_pending = (flags & 2u) != 0;
+        slot.inserts = std::move(pending_inserts);
+        pending_inserts.clear();
         const bool present = (flags & 1u) != 0;
         // The drawing thread is the only submitter (concurrent submit() calls wedge the device):
         // hand it the filled slot through the ring; it swaps, submits and releases the slot, and the
@@ -9175,6 +9225,11 @@ bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path)
     // Drain: every posted submit must complete before the globals are live again.
     if (!wait_released(write_idx))
         std::fprintf(stderr, "[gsreplay2] warning: drawing thread did not finish replay submits within 60 s\n");
+    if (std::getenv("PS2_GSR2DBG")) {
+        std::fprintf(stderr, "[gsr2dbg] dispatches by pipeline:");
+        for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s=%llu", kEntryPoints[i], (unsigned long long)g_dispatches[i]);
+        std::fprintf(stderr, " submits=%llu writes=%u\n", (unsigned long long)g_submits, write_idx);
+    }
     g_gsreplay_active.store(false);
     std::fclose(f);
     if (std::FILE *c = std::fopen(csv_path, "wb")) {

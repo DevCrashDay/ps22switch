@@ -29,7 +29,7 @@ int gsreplay_run(const char *path, std::uint32_t frames, const char *csv_path) {
         std::fclose(f);
         return 2;
     }
-    if (std::memcmp(magic, "GSR2", 4) == 0) {  // submit-level trace: the gpu replay (gpu.cpp)
+    if (std::memcmp(magic, "GSR2", 4) == 0 || std::memcmp(magic, "GSR3", 4) == 0) {  // submit-level trace: the gpu replay (gpu.cpp)
         std::fclose(f);
         return gs::gpu::gsreplay2_run(path, frames, csv_path) ? 0 : 2;
     }
