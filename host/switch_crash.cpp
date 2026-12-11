@@ -110,19 +110,49 @@ void sampler(void *) {
 
 #ifdef PS2_PGO_GEN
 // Profile recording (a build with -fprofile-generate, linked with --wrap=fopen): libgcov names each profile by its path on the PC,
-// which the console cannot create. Each goes into sdmc:/tk5pgo under that path with its separators spelled out;
-// D:/ps2/pgo_collect.py puts them back.
+// which the console cannot create. Each goes numbered into sdmc:/switch/ps22switch/pgo/; the log says which
+// number is which path and D:/ps2/pgo_collect.py puts them back. A low-priority thread dumps the counters
+// every PS2_PGO_DUMP_S seconds (default 180) and once more at exit, so partial runs still yield profiles.
 extern "C" std::FILE *__real_fopen(const char *path, const char *mode);
+extern "C" void __gcov_dump(void);
+extern "C" void __gcov_reset(void);
+namespace {
+void pgo_dumper(void *) {
+    static const long long interval_s = [] {
+        const char *v = std::getenv("PS2_PGO_DUMP_S");
+        return v ? std::atoll(v) : 180LL;
+    }();
+    for (;;) {
+        svcSleepThread(interval_s * 1000000000LL);
+        __gcov_dump();
+        __gcov_reset();
+    }
+}
+bool pgo_started() {
+    static bool started = [] {
+        static Thread th;
+        if (R_FAILED(threadCreate(&th, pgo_dumper, nullptr, nullptr, 0x10000, 0x30, 0)) || R_FAILED(threadStart(&th))) {
+            std::fprintf(stderr, "[pgo] cannot start the dump thread\n");
+            return false;
+        }
+        std::atexit([] { __gcov_dump(); });
+        return true;
+    }();
+    return started;
+}
+}  // namespace
+extern "C" void ps2_pgo_start() { (void)pgo_started(); }  // called from main() so dumps happen even when the app is closed from HOME
 extern "C" std::FILE *__wrap_fopen(const char *path, const char *mode) {
     const std::size_t n = path ? std::strlen(path) : 0;
     if (n < 5 || std::strcmp(path + n - 5, ".gcda") != 0) return __real_fopen(path, mode);
+    pgo_started();
     std::fprintf(stderr, "[pgo] asked for %s\n", path);
     // numbered files (a name spelled from the PC's path crashed Ryujinx); the log says which number is which
     static std::vector<std::string> names;
     std::size_t number = std::find(names.begin(), names.end(), path) - names.begin();
     if (number == names.size()) names.emplace_back(path);
     char flat[64];
-    std::snprintf(flat, sizeof flat, "sdmc:/tk5pgo/%04u.gcda", static_cast<unsigned>(number));
+    std::snprintf(flat, sizeof flat, "sdmc:/switch/ps22switch/pgo/%04u.gcda", static_cast<unsigned>(number));
     std::FILE *opened = __real_fopen(flat, mode);
     std::fprintf(stderr, "[pgo] file %u %s %s %s\n", static_cast<unsigned>(number), mode, opened ? "open" : "failed", path);
     return opened;

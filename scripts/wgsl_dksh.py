@@ -44,7 +44,7 @@ STAGES = {"vert": ("vert", "vert"), "frag": ("frag", "frag"), "comp": ("comp", "
 # reads back through a textureLoad of a depth texture, which naga cannot write as GLSL at all ("not supported in GLSL"). The colour
 # writeback next to it is a separate program and compiles, which is what matters: only the depth half of the writeback is missing.
 WANTED = {
-    "hw.wgsl": ("hw_vs", "hw_full_vs", "hw_fs", "hw_fs_single", "hw_fs_opaque", "hw_fs_single_opaque", "hw_fs_dec_opaque", "hw_fs_untex", "hw_fs_pass", "hw_fs_fail", "hw_fs_dec_pass", "hw_fs_dec_fail", "hw_load_depth", "hw_load_color", "hw_writeback", "hw_writeback_depth"),
+    "hw.wgsl": ("hw_vs", "hw_full_vs", "hw_fs", "hw_fs_single", "hw_fs_opaque", "hw_fs_single_opaque", "hw_fs_dec_opaque", "hw_fs_ct32", "hw_fs_untex", "hw_fs_pass", "hw_fs_fail", "hw_fs_dec_pass", "hw_fs_dec_fail", "hw_load_depth", "hw_load_color", "hw_load_color_pg", "hw_writeback", "hw_writeback_pg", "hw_writeback_depth"),
     # the hardware path still uses these for video memory: uploads, the two halves of a local copy, CLUT loads, texture decoding, the
     # display (which is where the picture on the screen comes from), the snapshot and the resolve. `raster` is not needed: hw.wgsl draws
     # the triangles on this path.

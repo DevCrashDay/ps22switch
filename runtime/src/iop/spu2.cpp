@@ -244,8 +244,11 @@ WavFile g_chip_wav, g_out_wav;
 std::atomic<std::uint32_t> g_spu_state{0};  // 0 = idle, 1 = mixing on worker
 bool g_spu_irq_pending = false;
 bool g_spu_out_ready = false;
-bool g_in_spu_worker = false;
+std::atomic<bool> g_in_spu_worker{false};
 std::uint64_t g_spu_work_tick = 0;
+std::atomic<std::uint64_t> g_spu_last_done_ns{0};  // Core-3 watchdog check-in: last worker tick completion (steady_clock ns)
+std::atomic<bool> g_spu_fallback{false};          // watchdog tripped: mix inline on the EE thread, worker migrates off core 3 and exits
+inline std::uint64_t spu_watch_now_ns() { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); }
 std::int16_t g_spu_out[kBatch * 2];
 #endif
 
@@ -832,12 +835,22 @@ void *spu_worker_main(void *arg) {
         if (cfg.core == 3) svcSetThreadPriority(0xFFFF8000u, 43);
         std::fprintf(stderr, "[spu2] audio worker on core %d (mask 0x%llx)\n", cfg.core, static_cast<unsigned long long>(cfg.mask));
     }
+    g_spu_last_done_ns.store(spu_watch_now_ns(), std::memory_order_release);
     for (;;) {
-        while (g_spu_state.load(std::memory_order_acquire) == 0)
+        while (g_spu_state.load(std::memory_order_acquire) == 0 && !g_spu_fallback.load(std::memory_order_acquire))
             svcWaitForAddress(&g_spu_state, 2 /* WaitIfEqual */, 0, -1);
+        if (g_spu_fallback.load(std::memory_order_acquire)) {
+            // The watchdog took mixing back to the EE thread (cores 0-2): leave core 3 and stop.
+            svcSetThreadCoreMask(0xFFFF8000u, 1, 1u << 1);
+            g_spu_state.store(0, std::memory_order_release);
+            svcSignalToAddress(&g_spu_state, 0 /* Signal */, 0, -1);
+            std::fprintf(stderr, "[spu2] audio worker migrated off core 3 (watchdog), exiting\n");
+            return nullptr;
+        }
         g_in_spu_worker = true;
         tick_mix(g_spu_work_tick);
         g_in_spu_worker = false;
+        g_spu_last_done_ns.store(spu_watch_now_ns(), std::memory_order_release);
         g_spu_state.store(0, std::memory_order_release);
         svcSignalToAddress(&g_spu_state, 0 /* Signal */, 0, -1);
     }
@@ -885,6 +898,31 @@ inline void spu_sync() {}
 #endif
 
 void tick() {
+#ifdef __SWITCH__
+    // Core-3 watchdog (3.4): if the audio worker has not checked in for 2.0 s while a tick is
+    // outstanding (or posted ticks stopped completing), take mixing back inline on this thread
+    // (cores 0-2) instead of blocking in spu_sync forever. PS2_SPU_WATCHDOG_MS overrides the
+    // interval (0 disables). Not while the worker is mid-tick: then it is alive and we wait.
+    if (spu_worker_ready() && !g_spu_fallback.load(std::memory_order_acquire) && !g_in_spu_worker.load(std::memory_order_acquire)) {
+        static const std::uint64_t kWatchdogNs = [] {
+            const char *v = std::getenv("PS2_SPU_WATCHDOG_MS");
+            return (v ? static_cast<std::uint64_t>(std::atoll(v)) : 2000ull) * 1000000ull;
+        }();
+        const std::uint64_t last = g_spu_last_done_ns.load(std::memory_order_acquire);
+        if (kWatchdogNs && last && spu_watch_now_ns() - last > kWatchdogNs) {
+            g_spu_fallback.store(true, std::memory_order_release);
+            svcSignalToAddress(&g_spu_state, 0 /* Signal */, 0, -1);  // wake the worker so it migrates off core 3 and exits
+            std::fprintf(stderr, "[spu2] core 3 watchdog: audio worker silent for %.2f s, migrating mixing to cores 0-2 (inline)\n",
+                         static_cast<double>(spu_watch_now_ns() - last) / 1e9);
+            if (g_spu_state.load(std::memory_order_acquire) != 0) {
+                // A tick was posted and never ran: run it here, then clear the hand-off. The worker,
+                // when scheduled again, sees the fallback and drops its copy without mixing.
+                g_spu_state.store(0, std::memory_order_release);
+                tick_mix(g_spu_work_tick);
+            }
+        }
+    }
+#endif
     spu_sync();
     if (!g_first_tick) g_first_tick = kernel::now();
     g_last_tick = kernel::now();
@@ -894,7 +932,7 @@ void tick() {
     g_next_tick += kBatch * kCyclesPerSample;
     kernel::schedule(g_next_tick, kernel::Job{kernel::kJobSpuTick});
 #ifdef __SWITCH__
-    if (spu_worker_ready()) {
+    if (spu_worker_ready() && !g_spu_fallback.load(std::memory_order_acquire)) {
         g_spu_work_tick = now_tick;
         g_spu_state.store(1, std::memory_order_release);
         svcSignalToAddress(&g_spu_state, 0 /* Signal */, 0, -1);

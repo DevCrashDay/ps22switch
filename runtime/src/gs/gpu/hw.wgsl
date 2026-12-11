@@ -192,6 +192,28 @@ fn hw_load_color(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(color_out, vec2<i32>(xy), unpack(frame_rgba(psm, raw)));
 }
 
+// Page-at-a-time colour load (PS2_HW_LOAD_PG=1): one workgroup (64 threads = one pixel each via the flattened
+// local id) per 64x32 page of the box, plain reads of the read-only video memory binding instead of atomic loads.
+// The dispatch is over pages (gpu.cpp sets the workgroup counts); pixels outside the box are skipped per thread.
+@compute @workgroup_size(64)
+fn hw_load_color_pg(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    let x0 = prm(5u) & 0xFFFFu;
+    let y0 = prm(5u) >> 16u;
+    let x1 = prm(6u) & 0xFFFFu;
+    let y1 = prm(6u) >> 16u;
+    let px = (x0 & ~63u) + wid.x * 64u;
+    let py = (y0 & ~31u) + wid.y * 32u;
+    let x = px + li % 64u;
+    let y = py + li / 64u;
+    if (x < x0 || y < y0 || x > x1 || y > y1) {
+        return;
+    }
+    let psm = prm(2u);
+    let l = locate(psm, prm(0u), prm(1u), x, y);
+    let raw = (vram_ro[l.word] >> l.shift) & l.mask;
+    textureStore(color_out, vec2<i32>(i32(x), i32(y)), unpack(frame_rgba(psm, raw)));
+}
+
 @compute @workgroup_size(8, 8)
 fn hw_writeback(@builtin(global_invocation_id) gid: vec3<u32>) {
     var xy: vec2<u32>;
@@ -203,6 +225,33 @@ fn hw_writeback(@builtin(global_invocation_id) gid: vec3<u32>) {
     var keep = prm(8u);
     if (psm == 0x01u) {
         keep = keep | 0xFF000000u;  // a 24-bit frame keeps bits 24 to 31 of the word
+    }
+    if (is16(psm)) {
+        keep = rgba_frame(psm, keep) | select(0u, 0x8000u, (keep & 0x80000000u) != 0u);
+    }
+    write_owned(psm, prm(0u), prm(1u), xy.x, xy.y, rgba_frame(psm, c), keep);
+}
+
+// Page-at-a-time colour writeback (PS2_HW_LOAD_PG=1): body identical to hw_writeback; only the coordinate
+// derivation differs (page dispatch: wid picks the 64x32 page, lid the pixel in it). Only for 32-bit layouts
+// with no frame mask; 16-bit layouts and masked writes keep hw_writeback.
+@compute @workgroup_size(8, 8)
+fn hw_writeback_pg(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    let x0 = prm(5u) & 0xFFFFu;
+    let y0 = prm(5u) >> 16u;
+    let x1 = prm(6u) & 0xFFFFu;
+    let y1 = prm(6u) >> 16u;
+    var xy: vec2<u32>;
+    xy.x = (x0 & ~63u) + wid.x * 64u + lid.x * 8u + (lid.z & 7u);
+    xy.y = (y0 & ~31u) + wid.y * 32u + lid.y * 8u + (lid.z >> 3u);
+    if (xy.x < x0 || xy.y < y0 || xy.x > x1 || xy.y > y1) {
+        return;
+    }
+    let psm = prm(2u);
+    let c = pack(textureLoad(color_in, vec2<i32>(xy), 0));
+    var keep = prm(8u);
+    if (psm == 0x01u) {
+        keep = keep | 0xFF000000u;
     }
     if (is16(psm)) {
         keep = rgba_frame(psm, keep) | select(0u, 0x8000u, (keep & 0x80000000u) != 0u);
@@ -394,6 +443,10 @@ fn fetch(t: Tex, xi: i32, yi: i32) -> u32 {
         return decoded[t.dec + (y << t.tw) + x];
     }
     let l = addr(t.tf, x, y);
+    // CT32 fast path: convert() is the identity (hw_fs_ct32 draws only these; the generic path is unchanged)
+    if (t.tpsm == 0u) {
+        return vram_ro[l.word] >> l.shift;
+    }
     return convert(t, (vram_ro[l.word] >> l.shift) & l.mask);
 }
 
@@ -600,6 +653,15 @@ fn hw_fs_single(in: DrawOut) -> @location(0) vec4<f32> {
 
 // Opaque / non-discarding variants: no `discard` instruction -> enables Maxwell hardware Early-Z / Hi-Z
 @fragment
+fn hw_fs_ct32(in: DrawOut) -> BlendOut {
+    let s = shade_ct32(in);
+    var out: BlendOut;
+    out.color = s.color;
+    out.factor = vec4<f32>(s.factor);
+    return out;
+}
+
+@fragment
 fn hw_fs_opaque(in: DrawOut) -> BlendOut {
     let s = shade_opaque(in);
     var out: BlendOut;
@@ -750,6 +812,48 @@ fn hw_fs_untex(in: DrawOut) -> BlendOut {
     var out: BlendOut;
     out.color = vec4<f32>(vec3<f32>(clamp(c.xyz, vec3<i32>(0), vec3<i32>(255))), f32(a)) / 255.0;
     out.factor = vec4<f32>(f32(c.w & 0xFF) / 128.0);
+    return out;
+}
+
+// CT32 opaque variant (PS2_HW_CT32=1): shade_opaque specialised for PSMCT32 textures with no fog and no AEM: the
+// texel is read straight (no convert() chain), wraps go through the generic path only when the texture needs them
+fn shade_ct32(in: DrawOut) -> Shaded {
+    let t = unpack_tex(in);
+    var c = vec4<i32>(in.color);
+    if (has(t, F_TME)) {
+        var u: f32;
+        var v: f32;
+        if (has(t, 16u)) {
+            u = in.stqf.x / 16.0;
+            v = in.stqf.y / 16.0;
+        } else {
+            var q = in.stqf.z;
+            if (q == 0.0) {
+                q = 1.0;
+            }
+            u = in.stqf.x / q * f32(1u << t.tw);
+            v = in.stqf.y / q * f32(1u << t.th);
+        }
+        let x = sample(t, u, v);
+        let tcc = has(t, F_TCC);
+        let sw_3 = mode(t, 20u, 2u);
+        if (sw_3 == 0u) {
+                c = vec4<i32>(clamp((x.xyz * c.xyz) >> vec3<u32>(7u), vec3<i32>(0), vec3<i32>(255)), select(c.w, clamp((x.w * c.w) >> 7u, 0, 255), tcc));
+            } else if (sw_3 == 1u) {
+                c = vec4<i32>(x.xyz, select(c.w, x.w, tcc));
+            } else if (sw_3 == 2u) {
+                c = vec4<i32>(clamp(((x.xyz * c.xyz) >> vec3<u32>(7u)) + vec3<i32>(c.w), vec3<i32>(0), vec3<i32>(255)), select(c.w, clamp(x.w + c.w, 0, 255), tcc));
+            } else {
+                c = vec4<i32>(clamp(((x.xyz * c.xyz) >> vec3<u32>(7u)) + vec3<i32>(c.w), vec3<i32>(0), vec3<i32>(255)), select(c.w, x.w, tcc));
+            }
+    }
+    var a = u32(c.w) & 0xFFu;
+    if (has(t, F_FBA)) {
+        a = a | 0x80u;
+    }
+    var out: Shaded;
+    out.color = vec4<f32>(vec3<f32>(clamp(c.xyz, vec3<i32>(0), vec3<i32>(255))), f32(a)) / 255.0;
+    out.factor = f32(c.w & 0xFF) / 128.0;
     return out;
 }
 

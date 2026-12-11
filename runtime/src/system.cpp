@@ -1267,6 +1267,21 @@ void thread_tune(Who who) {
 #else
     (void)who;
 #endif
+#if defined(__aarch64__)
+    // Milestone 3.1: hardware flush-to-zero on the EE/VU threads (PS2_THREAD_FZ=1).
+    // VU compiled bodies already carry FPCR.FZ|RMode=3 per program (vu_ops.hpp,
+    // kMxcsrVu); this covers the emulation thread and any VU interpreter path.
+    // Env-gated until the FPU autotests pass on an aarch64 build (Ryujinx/Switch).
+    if (who != Who::Render) {
+        static const bool fz = os::env("PS2_THREAD_FZ") == "1";
+        if (fz) {
+            unsigned long v;
+            __asm__ __volatile__("mrs %0, fpcr" : "=r"(v));
+            __asm__ __volatile__("msr fpcr, %0" : : "r"(v | (1ul << 24)));
+            std::fprintf(stderr, "[fz] FPCR.FZ set on the %s thread\n", who == Who::Vu ? "vector-unit" : "emulation");
+        }
+    }
+#endif
 }
 
 // Called once per frame (emulation thread), per work item (vector-unit thread) or per loop (window thread); cheap.

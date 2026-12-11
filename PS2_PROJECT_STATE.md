@@ -1,0 +1,338 @@
+# PS2 Project State — Phase 1 (Tegra X1 quick wins & hardware-in-the-loop benchmarking)
+
+Updated: 2026-12-10. Repo: `ps22switch`, git HEAD `bc8888c` ("deko: name per-dispatch timings by workgroup count").
+Uncommitted working-tree changes at HEAD: `runtime/src/gs/gpu/gpu.cpp`, `hw.wgsl`, `deko/dksh_table.cpp`,
+`deko/wgpu_deko.cpp`, `vk/spirv_table.cpp`, `scripts/wgsl_dksh.py` (partial slot reload + experiments,
+details in `D:\ps2\optimization_plan.md`), plus this milestone's `host/main.cpp` RAM guard,
+`scripts/switch_bench.py`, `PS2_THREAD_FZ` hook in `runtime/src/system.cpp` and a Windows
+build fix in `gpu.cpp` (subtrace thread id). Generated guest C++ under `games/*/gen/`
+untouched (guardrail 1). Plan of record: `D:\ps2\phase1.md` — read it at the start of every
+session and reconcile this file against its checklist.
+
+Console: Switch, firmware 20.5.0, Atmosphere 1.9.5, sys-autopilot 1.6.0 at 192.168.8.221 (FTP 5000, MCP 4150).
+Clock profile (launch.txt, all current runs): CPU 1785 MHz, GPU 921.6 MHz, MEM 1600 MHz
+(`PS2_CPU_MHZ/PS2_GPU_MHZ/PS2_MEM_MHZ`; sys-clk wins unless PS2_CLOCK_FORCE=1).
+
+## Baseline metrics (measured, fixed scenes)
+
+| Scene / build | Metric | Value | Source |
+|---|---|---|---|
+| Tekken 5 Practice, Dragon's Nest (t5_gate3 `03338810…`) | [waits] last-30 fps median (range) | 59.9 (59.8–60.1) | `archive/logs/gow2/t5_gate_dn1.log`, `switch_bench.py parse --last 30` |
+| Tekken 5 Practice, Dragon's Nest | frame ms median / p95 / p99 (last-30) | 16.69 / 16.69 / 16.72 ms | same |
+| Tekken 5 Practice, Dragon's Nest (t5_ph6 `718936c3…`, current tree: guard+FZ+exact-EE+gsreplay) | [waits] last-30 fps median (range); frame p95 | **59.9 (59.8–60.1); 16.69 ms — GATE PASS** | `t5_gate_ph6.log` via `switch_bench.py parse --last 30`, screenshots Raven/Raven verified |
+| GoW2 intro cutscene, fp_best (`c1ae6b09…`) + best launch | first-heavy-15 list median | 25.68–25.71 ms (2 runs) | `optimization_plan.md` |
+| GoW2 intro cutscene, current source (gow2_ph1 `9b825b03…`) + prof launch (DEKO_TIME=2) | first-heavy-15 list median | 25.69 ms; last-15 (still cutscene) 25.58 ms, 37.5 fps | `archive/logs/gow2/gow2_ph1_run1.log` |
+| GoW2 Rhodes gameplay, fp_best + best | [waits] last-30 fps median (range) | 30.8 (29.5–31.5); frame med 32.52 ms, p95 33.67 ms | `gow2_rhodes_fpbest_run1.log` |
+| GoW2 Loom gameplay, fp_best-era + TIME=2 (gp2) | last-15 list median; slot deaths @324k batches | 40.77 ms; leave 150,891 (masked ~141.8k, fpsm ~9.1k) | `gow2_gp2_part_run1.log` |
+| GoW2 current source + TIME=2 (ph1 run1, menu+cutscene) | slot deaths @456k batches | **leave 0 (masked 0, fpsm 0)**; partial marks c530,035; evict 95,676 | `gow2_ph1_run1.log` [gshw] tail |
+| GoW2 cutscene, ph18 (`b12b258d…`, arbiter 3.2 fix, old SDK) | first-heavy-15 whole-list median | 25.71 ms (= baseline) | `ph18_ps2run.log` |
+| GoW2 cutscene, ph19 (`2892c568…`, Mesa 26.3.1 unified SDK) | first-heavy-15 whole-list median | 25.67 ms (parity) | `ph19_ps2run.log` |
+| Tekken 5 Practice Dragon's Nest, ph19 (Mesa 26.3.1 unified) | [waits] last-30 fps; per-picture submit | **48.0 (47.8–48.0); submit 10.7 ms — GATE FAIL, SDK rejected** | `t5_gate_ph19.log` |
+| Tekken 5 Practice Dragon's Nest, ph20oldsdk (`f6addaea…`, arbiter fix + SDK 26.2.4) | [waits] last-30 fps; frame p95 | **59.9 (59.9–60.0); 16.69 ms — GATE PASS** | `t5_gate_ph20oldsdk.log`, screenshots Raven/Raven verified |
+| Tekken 5 Practice soak 600 s (ph20oldsdk) | device-lost / fatal; fps drift | **0 / 0; first60 med 60.0, mid 59.9, last60 59.9 — SOAK PASS** | `t5_soak_ph20.log` (755 waits samples) |
+| GoW2 cutscene, ph23lto (`b04c6d76…`, PS2_SWITCH_LTO=ON, SDK 26.2.4) | first-heavy-15 whole-list median; nro size | 25.73 ms (baseline 25.68–25.71, flat); 47.43 MB vs 48.54 MB (−1.1 MB) | `ph23_ps2run.log`; kept OFF by default |
+
+Console runs 2026-12-10 on current source + RAM guard (`gow2_ph1.nro` `9b825b03…`, prof launch
+TIME=2): cutscene first-heavy-15 reproduced at 25.69 / 25.72 ms over two runs (no delta vs
+fp_best); `[gshw]` masked/fpsm leaves 0 at 456k/876k batches. Caveat: fp_best's Rhodes log also
+ends at leave 0 — masked leaves were Loom-specific on the old code. Loom-via-save-load attempts
+(5×): d-pad DOWN tap reliably highlights LOAD (stick selection resets on recenter — use d-pad);
+confirm sequence still lands in intro cutscene (38.4 fps signature). Loom TIME=2 confirmation of
+the masked fix remains open; see `D:\ps2\optimization_plan.md`. Card restored to fp_best + best
+launch (hashes verified); ph1 binary preserved in `builds/`. T5 Practice gate re-run owed for
+the guard tree change before it is kept permanently.
+
+**Autotests baseline (PC, 2026-12-10)**: full ps2autotests suite on x86 native via
+`scripts/autotests.py`: **54 PASS, 1 DIFF (`vu/lower/efu`, pre-existing ERCPR garbage-lane
+diff), 0 FAIL** (`games/_autotests/summary.md`). Working invocation on this machine:
+`PS2_BASH='C:\Program Files\Git\bin\bash.exe'` + prepend retcomm toolchain
+`C:\Users\schim\.local\share\retcomm\toolchains\cmake-clang-v1\latest\bin` to PATH, then
+`py -3 scripts/autotests.py`. (Default discovery picks devkitPro MSYS2 bash/cmake, whose
+/d/ paths Windows ninja cannot open — CMakeScratch failures.) Two tree fixes were needed:
+`gpu.cpp` subtrace used `pthread_self` unguarded (broke Windows builds; now
+`std::hash<std::thread::id>`), which had silently broken every PC build of the current tree.
+**FZ smoke (3.1)**: `gow2_ph2fz.nro` (`1b391fd5…`) with `PS2_THREAD_FZ=1` on console:
+`[fz] FPCR.FZ set on the vector-unit/emulation thread` logged; cutscene first-heavy-15
+25.74 ms (baseline 25.69–25.72, within spread), per-class medians unchanged. Semantic gate
+(FPU autotests on aarch64) still owed — FZ stays env-gated off. **Ryujinx route blocked**:
+Ryujinx 1.4.6 loads .nro homebrew as a Firmware Application → `envIsNso()` chdirs to
+`sdmc:/switch/ps22switch/fourcore/` and reads that launch.txt (wrong game: Tekken 5 starts,
+missing-code halt at 0x00100008). Hardware route instead: `cpu-ee_fpu-arithmetic` NRO built
+(`build/switch-atfpu`, `_start` OK, staged at `/switch/ps22switch/at-fpu/` with
+`PS2_ALLOW_LOW_RAM=1`, `--frames 900`); first launch via Album/hbmenu Applet Mode crashed the
+console (see 1.1). **Done via takeover (2026-12-10)**: FZ off and FZ on runs on hardware (`gow2_atfpu_hw1.log`,
+`gow2_atfpu_hw_fz1.log`): `[fz]` lines on both threads in the FZ run, outputs **byte-identical
+(294 lines)** — thread-entry FZ introduces no divergence on this case. Both arms differ from
+`.expected` identically (190 diff lines: aarch64 EE FPU NaN-payload results, e.g. expected
+`7fffffff/+NaN`, got `7f7fffff` max-finite) — a **pre-existing aarch64 divergence** (x86 PC
+passes), now measurable only because a Switch suite case exists. FZ stays env-gated off until
+more suite cases pass on aarch64 and the NaN divergence is understood.
+**FPU batch on hardware (2026-12-10)**: remaining 8 cpu-ee_fpu cases built
+(`D:\ps2\atbuild.sh`, `_start` OK each, `builds/at-fpu-<case>.nro`) and run via the takeover
+route (`ph_atbatch.py` driver, logs `gow2_atfpu_<case>.log`). Results vs `.expected`:
+**PASS compare/transfer/branch/branchdelay; DIFF convert (12 lines, cvt.s.w INT_MAX),
+fcr (4, NaN result), muldiv (297, div/NaN), sqrt (40, rsqrt/NaN)** — plus arithmetic DIFF
+from before: **4 PASS / 5 DIFF of 9 on aarch64** (x86 PC: 9/9 PASS). Divergence concentrates
+in NaN-producing ops returning max-finite `7f7fffff` instead of NaN payloads; unrelated to FZ
+(FZ on/off identical). **Resolved same day**: root cause `PS2_FAST_EE_FLOAT` auto-define on
+aarch64 (`fpu.hpp` host path clamping exponent-255 patterns + RN rounding + fast `cvt_s_w`).
+Fix: exact model is now the default on all hosts (fast path opt-in, keeps exp-255 fallback);
+`cvt_s_w` always exact. Re-run: **all 9 FPU cases PASS on hardware** (arithmetic modulo
+`[present]` log-splice artifacts, normalized in driver). GoW2 cutscene with exact EE float:
+25.68 ms = fast-path baseline (no measured cost).
+
+Not yet instrumented: peak heap/RAM per run, cold shader-compile time, NVIDIA FLIP scores.
+Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC PPM pairs
+(`PS2_GPU_BENCH_SHOT`), plus screenshot verification on console. FLIP integration is open (1.3).
+
+## Milestone status
+
+### Milestone 1 — telemetry, guards, harness: mostly done, two deviations
+- 1.1 Title-takeover RAM guard: **done**. `host/main.cpp` (after `[cores]` block): queries
+  `InfoType_TotalMemorySize`; logs `[ram-guard] total memory … (title takeover|album applet)`;
+  refuses via `switch_error` with R-launch instructions when total < 2 GiB unless
+  `PS2_ALLOW_LOW_RAM=1`. Verified on console 2026-12-10: `[ram-guard] total memory 3189 MiB
+  (title takeover)` (installed-title path passes). Album path exercised 2026-12-10: launching
+  the at-fpu autotests NRO from hbmenu in Applet Mode with the override **crashed the console
+  (Atmosphere fatal error)** — deko3d allocations exceed the ~442 MiB pool, which is exactly
+  why the guard refuses by default. Retry route: title takeover (hold R + launch a title).
+  Pre-existing `__libnx_initheap` already adapts the GPU reserve by pool size (512 MiB vs 128 MiB).
+- 1.2 gsreplay capture/replay: **mechanics implemented, fidelity limited**. Capture:
+  `PS2_GS_CAPTURE=<path>` (+`_FRAMES`/`_MAXMB` stops) taps the render ring consumer-side in
+  `gs::render_pending` (`runtime/src/gs/gs.cpp`) — exact drawing-thread input stream to a
+  `GSR1` file. Replay: `--gsreplay <trace> [--gsreplay-frames N]` (`runtime/src/gs/gsreplay.cpp`)
+  feeds the stream back on the emulation thread, writes frame-time CSV to
+  `PS2_GS_BENCH_CSV` (default `gsreplay.csv`); `switch_bench.py parse` summarizes CSVs.
+  Verified on hardware: captured GoW2 intro cutscene (`bench/gow2_cs.gsr`, 67 MB, 1138 presents,
+  83,645 GIF messages, records parse clean to EOF); replayed 3600 presents in ~65 s
+  (`[gsreplay] done: 3600 presents`, CSV n=3599). **Fidelity limit**: GIF image transfers read
+  guest RAM, which the trace does not carry — replay presents mostly black/cheap frames
+  ([gshw] batches 16k vs 252k capture, loads-other 94%, max GPU list 13.0 ms vs 25.7 ms capture).
+  Faithful replay needs submit-level capture (post::Job contents) — recorded as the follow-up;
+  ring-level traces still exercise present/submit pacing and serve as bench inputs for
+  `NVK_COPY_ENGINE`-style A/Bs only with that caveat.
+  **GSR2 submit-level implemented (12-10), fidelity not yet achieved**: capture
+  `PS2_GS_CAPTURE2` in `submit()` after `place_shapes()` records g_commands/g_hw_passes/
+  g_arena/g_shapes/g_param_records/blit/present per submit (`GSR2` file parses clean:
+  1636 submits, 1137 presents, 37,578 commands). Replay restores globals and submits via the
+  drawing thread (`kGsReplaySubmit/Present` ring messages — direct feeder submits wedge the
+  device, found the hard way). Hardware replay completes 3600 presents with CSV, but GPU lists
+  measure ~3x cheaper (max whole 8.0 vs 25.7 ms capture) and sampled frames are black; PC replay
+  crashes in wgpu validation inside `gsreplay_submit`. Some live flush-path state (beyond the
+  captured globals) is evidently required for identical execution — open debug item, exact
+  missing state not yet isolated (candidates: tile-helper/slot live state, setup serials).
+  Ring-level (GSR1) remains the pacing-only fallback.
+  **GSR2 debug status (12-10 cont.)**: with `PS2_GS_HW_SLOTS=4` (matching capture) replay still
+  presents black with ~half-cost lists. Probes (temporary, since removed) showed: scratch field
+  written with alpha but zero RGB; g_data staging partially zero vs capture; a stray empty
+  present-submit (cmds=0) interfering. Window-thread `gpu::present()` flush/submit stealing the
+  feeder-restored record was suspected and suppressed via `g_gsreplay_active` (ph16) — picture
+  still black, so the remaining gap is elsewhere (likely deferred host-read copies in queue
+  writes racing feeder arena reuse — a `wait_idle()` feeder sync deadlocked the display, reverted).
+  Fidelity remains open; mechanics (capture/replay/CSV) verified. ph16 binary preserved.
+- 1.3 Reference traces: **partial, FLIP integrated (12-10)**. Fixed benchmark scenes (GoW2
+  cutscene + Rhodes, T5 Practice Dragon's Nest) with screenshot verification are the de-facto
+  reference set; PC PPM pairs via `PS2_GPU_BENCH_SHOT` + `hwdiff.py` exist. NVIDIA FLIP:
+  `pip install flip-evaluator` (1.7; the plain `flip` PyPI package is an unrelated stub) +
+  `switch_bench.py flip <ref.png> <test.png>` subcommand (mean/p95/max; PNG only — autopilot
+  JPEGs are converted first). Sanity: self-compare = 0.0. Same-moment scripted cutscene pairs
+  across builds: ph18 vs ph19 (Mesa 26.3.1) mean 0.081 / p95 0.325; ph18 vs ph23 (LTO) mean
+  0.041 / p95 0.150 — residual is capture-timing jitter (±frames of cutscene motion + JPEG),
+  not rendering divergence; frame-exact PC-reference FLIP still open. Standalone heavy GS
+  traces pending 1.2 fidelity (GSR2 open; GSR1 usable for pacing).
+- 1.4 `scripts/switch_bench.py`: **done**. Subcommands: `start-check` (_start ABI gate),
+  `parse` ([waits] stats), `push` (FTP + SHA-256 verify over MCP; binary TYPE I via storbinary —
+  raw transfercmd ASCII-mangled a 51 MB .nro on first use, found and fixed), `pull`, `shot`.
+  Ran end-to-end this session (push ph1 .nro+launch, pull log, parse). The 55-test suite
+  baseline now exists on PC (54 PASS / 1 DIFF, see above). Switch-side runner: first case
+  (`cpu-ee_fpu-arithmetic` as `/switch/ps22switch/at-fpu/`) built and run on hardware via
+  title-takeover hbmenu (Album launch crashes — see 1.1; Ryujinx route blocked by the
+  fourcore/NSO launch hijack). Batch infrastructure now exists (`D:\ps2\atbuild.sh` per-case
+  builds + takeover batch driver; 9 FPU cases run — see FPU batch note); a full 55-case
+  Switch runner is not yet assembled.
+  **SIMD batch (12-10)**: all 6 `cpu-ee_simd` cases built (`D:\ps2\atbuild2.sh`, `_start` OK) and
+  run on hardware via the generalized batch driver (`ph28_simdbatch.py`, staged
+  `/switch/ps22switch/at-simd/`): **6/6 PASS** (arithmetic/compare/funnel/logic/muldiv/shuffle;
+  the three DIFFs were `[present]`/`[waits]` log-splice artifacts only — normalized comparison
+  identical). Hardware suite tally now **15/55** (9 FPU + 6 SIMD); 40 cases remain.
+- 1.5 Baseline: **done** — fixed game scenes (table above) + PC suite 54 PASS / 1 DIFF
+  (fetch via `autotests.py`; inputs now present under `isos/autotests/`).
+- Exit gate status: push/run/pull end-to-end ✅; HW suite on Switch **53 PASS / 2 DIFF of 55**
+  (2026-12-11: FPU 9/9, SIMD 6/6, cpu-ee 6/6, cop0 1/1, vu0_macro 2/2, dma 11/11 incl. vif-stmod
+  fixed via dry-follow row sync in `vif.cpp`, gs 2/2, kernel 10/10, memory 1/1, vu 5/7;
+  DIFFs = `vu/lower-efu` (also DIFF on PC, pre-existing) + `vu/games-triace` (1-ULP aarch64 VU FP
+  divergence, PC PASS — open); baseline CSV-equivalent + parse stats ✅; FLIP integrated
+  (`switch_bench.py flip`, values are sanity checks only until GSR2 is frame-exact).
+
+### Milestone 2 — patched Mesa 26.2.3 NVK SDK: kept SDK is 26.2.4; 26.3.1 vanilla rejected
+- Kept SDK: `tools/nvk-sdk/portlibs/switch` from `danfromtico/mesa-switch @ 0ff52079` =
+  **Mesa 26.2.4** (`VERSION` fetched-verified; ≥ the 26.2.3 target; not the OpenTrickyNX SDK
+  the plan assumed). Fork-native Switch patches present (`src/nouveau/horizon/` seqlock fence
+  polling etc., verified in the 0ff52079 tree at `D:\ps2\mesa-old-src-tmp`).
+  `NVK_COPY_ENGINE` / `NVK_SWITCH_STAGE_CACHE` / `NVK_SHADER_STATS` envs exist in **neither**
+  fork revision (grep-verified): they belong to the turbo-switch-vulkan / masseffect-nx patch
+  sets, whose repos (`DevCrashDay/turbo-switch-vulkan`, `DevCrashDay/masseffect-nx`) do not
+  resolve — 2.5 A/B is therefore N/A in this tree (documented, not silently skipped).
+- **26.3.1 experiment (REJECTED, evidence retained)**: built danfromtico main @ 4a040943
+  (26.3.1) via Docker (`build-switch.sh` needed `MSYS_NO_PATHCONV=1` + a rust-target fix:
+  the script never sets `MESA_SWITCH_RUST_TARGET`, producing x86-64 Rust objects; rebuilt
+  with `aarch64-unknown-linux-gnu` + a native-tools file for proc-macros). The merged
+  `libvulkan.a` contained 583 byte-identical duplicate members + 195 fully-shadowed util
+  members (meson loaderless merge concatenates sub-archives); deduped to 878 members /
+  55.5 MB by dropping byte-identical copies and members fully shadowed by
+  `vulkan-dispatch.o` (0 multi-defined symbols after). Also needed: full portlibs `libz.a`
+  (SDK's is truncated) + `libz.a` appended after SDL's EGL/glapi in CMake (post-group gzopen).
+  Hardware: GoW2 cutscene parity (25.67 vs 25.71 ms) but **Tekken 5 gate regression**:
+  48.0 fps (window thread saturated 995 ms/s; per-picture submit 10.7 ms vs 1.1 ms old SDK).
+  Old-SDK A/B (same tree, `t5_ph20oldsdk`) restores 59.9 — vanilla 26.3.1 lacks the fork's
+  tuned Switch present path. SDK reverted to 26.2.4 (backup `D:\ps2\backup\nvk-sdk-pre2631`);
+  26.3.1 artifacts retained under `D:\ps2\mesa-switch-src\mesa-unified-install`.
+- 2.2 status: `runtime/src/gs/gpu/vk/wgpu_vk.cpp` already destroys each `VkShaderModule`
+  immediately after pipeline creation (lines 1371, 1738); SPIR-V comes from static tables,
+  so there are no retained CPU buffers to release — peak-heap logging still absent (Vulkan
+  path only; deko3d is the default renderer and has no SPIR-V).
+- 2.3 pre-warm: deko path already pre-builds card pipelines at startup
+  (`[hw-live] pipelines made ahead`, `hwdraw.cpp`); Vulkan-path pre-warm N/A while deko is
+  default. 2.4 shader-stats hook: env does not exist in fork (above) — N/A without a Mesa
+  change. Exit-gate soak (10 min, zero device-lost) still owed on the kept SDK.
+- Applicability caveat: current Switch builds use the **deko3d** renderer
+  (`PS2_DEKO3D_RENDER=ON`); NVK stays linked only for zink/EGL under SDL2
+  (`CMakeLists.txt:366`). 2.2–2.5 (SPIR-V discard, pipeline pre-warm, NVK_COPY_ENGINE A/B)
+  only bite if/when the Vulkan renderer is re-enabled. `spirv_table.cpp` holds precompiled
+  tables; there is no runtime SPIR-V compile in the deko path to discard from.
+
+### Milestone 3 — FP fast-path & threading: inventoried, not started
+- 3.1 FPCR.FZ: VU compiled bodies already set FPCR.FZ|RMode=3 per program
+  (`runtime/include/ps2/vu_ops.hpp:1487`, `kMxcsrVu`), accepting the documented one-ulp
+  product difference vs `vfix`. Thread-entry FZ now implemented in `thread_tune`
+  (`runtime/src/system.cpp`, EE+VU threads, `PS2_THREAD_FZ=1`, aarch64-only, logged);
+  console smoke passed with no metric change (see autotests/FZ note above). PC FPU
+  autotests all pass (x86 build excludes the asm), so the remaining gate is semantic:
+  FPU autotests on an aarch64 build (Ryujinx or Switch NRO) before default-on.
+- 3.2 Address-arbiter sleeps: **audited + fixed (12-10)**. Ring waits already use Horizon's
+  arbiter on Switch (`queue.cpp` `futex_wait`/`futex_wake` → `svcWaitForAddress`/
+  `svcSignalToAddress`; spin defaults 0 in `Ring::wait_for_work` and the VU thread loop;
+  `gs::resolve` download waits and the FINISH present-depth wait also go through
+  `queue::wait`). One real gap: `Ring::wait_for_space` fell into the 100 µs `sleep_for` poll
+  on `__SWITCH__` (only linux/win got the futex branch) — fixed to use the arbiter.
+  Verified: GoW2 cutscene 25.71 ms (ph18, = baseline), producer stalls 0 in both titles;
+  T5 gate PASS on the same tree with the kept SDK (59.9). Remaining `sleep_for` sites are
+  cold paths (gsreplay feeder drain, startup pipeline drain, profiler sampler) — left.
+- 3.3 Early FINISH: submit thread exists but **deadlocks on hardware** (bisected to deko3d
+  encoder creation under the drawing-thread lock; env-off, parked — see optimization_plan.md).
+  `PS2_EARLY_FINISH` does not exist yet.
+- 3.4 Core-3 audio watchdog: **done (12-10)**. Worker stamps `g_spu_last_done_ns` per tick;
+  `tick()` checks staleness before the blocking `spu_sync`: >2.0 s silent (env
+  `PS2_SPU_WATCHDOG_MS`, 0 disables) → logs `[spu2] core 3 watchdog: audio worker silent for
+  … migrating mixing to cores 0-2 (inline)`, runs the outstanding tick inline, worker
+  self-migrates to core 1 + exits on next wake. Hardware-verified with forced
+  `PS2_SPU_CORE=3` + 1 ms threshold (`t5_watchdog2.log`): trip + migration logged, game
+  continued. Note: in all takeover launches so far the process core mask reads 0x7, so the
+  worker is never created (inline mixing) and the watchdog stays dormant — it arms only
+  when a core-3 worker actually runs.
+- 3.5 pending 3.1–3.4.
+
+### Milestone 4 — GCC 16 LTO + on-Switch PGO: preconditions checked, pipeline not in CMake
+- 4.1 xxHash audit: **done — vacuous**. Zero `XXH_*`/xxhash references in tracked
+  `runtime/`, `host/`, `recomp/`, `CMakeLists.txt`. If xxhash is ever included, the
+  `XXH_FORCE_MEMORY_ACCESS 0` define must precede `XXH_INLINE_ALL`. (xxHash inside the
+  prebuilt NVK SDK binary is out of repo scope.)
+- 4.2 LTO: **`PS2_SWITCH_LTO` CMake option added (12-10)** (`-flto -fno-fat-lto-objects` compile,
+  `-flto=2 -flto-partition=balanced` link, PUBLIC-propagated via ps2runtime). A/B on hardware:
+  GoW2 cutscene 25.73 ms vs 25.68–25.71 baseline (flat, GPU-bound scene), nro −1.1 MB,
+  `_start` OK. One linker warning to resolve before default-on: `__nx_exception_stack` size
+  1024 (plugin) vs 16384 (our definition). Kept OFF by default; it is the substrate 4.5 needs.
+- 4.3 PGO: **CMake-ified (12-10)**. `PS2_SWITCH_PGO=GENERATE|USE|OFF` (+`PS2_PGO_DIR` for USE):
+  GENERATE = `-fprofile-generate -fno-profile-values -fprofile-correction
+  -fprofile-prefix-path=<build>` + `-fprofile-generate` at link (pulls libgcov) +
+  `--wrap=fopen`, LTO forced off; USE = `-fprofile-use -fprofile-partial-training`.
+  `__wrap_fopen` in `host/switch_crash.cpp` now redirects to
+  `sdmc:/switch/ps22switch/pgo/%04u.gcda` (was `sdmc:/tk5pgo/`), starts a dump thread
+  (`__gcov_dump`+`__gcov_reset` every `PS2_PGO_DUMP_S`, default 180) and dumps at exit via
+  atexit. GENERATE GoW2 build links + `_start` OK (`gow2_ph24pgogen.nro` `323a69b2…`, 64.5 MB).
+  Prior ad-hoc console PGO measured flat on GoW2 cutscene (25.86–25.88 vs 25.68–25.71).
+- 4.4/4.5 **done (12-10)**: training run on hardware (GoW2 menu+cutscene ≥4 min, dumps every 45 s
+  after fixing lazy-start: dump thread now starts eagerly in main; 184 gcda written, 166 collected
+  via `pgo_collect.py`, 18 locked/corrupt on card). USE+LTO build needed the GCC mangled-layout
+  staging dir (`D:\ps2\pgo_use`) + filtering of flow-inconsistent profiles (mid-run dumps race
+  counter increments; 10 runtime TUs + ~15 guest units excluded, partial training covers them)
+  + `-Wno-error=coverage-mismatch` (LTO CFG drift). Result `gow2_ph25pgouse.nro` (`4966d5fd…`,
+  47.5 MB): cutscene first-heavy-15 **25.69 ms = baseline** (ph18 25.71, LTO-only 25.73) — flat,
+  no regression, no gain on the GPU-bound scene. **Decision: LTO/PGO stay OFF by default**;
+  pipeline retained for future CPU-bound scenes. M4 exit gate's "net positive FPS gain" not met.
+  `_start` gate verified on every build pushed this session (guardrail 3).
+
+## Open regressions / hardware quirks
+- sys-autopilot virtual pad intermittently dead (worked 2026-12-09, dead 2026-12-10 morning,
+  revived after console reboot 2026-12-10; `controllerAttached` tracks attachment). Always verify
+  the selected HOME tile by screenshot before pressing A. No direct-launch tool exists.
+- Submit-thread hw path deadlocks (both modes); page-writeback kernel `hw_writeback_pg` faults
+  on device (grouped dispatch + sampled-texture read). Both env-off/abandoned.
+- PC-side: Ryujinx 1.4.6 available at
+  `C:\Users\schim\Downloads\ryujinx-canary-1.3.354-win_x64\publish\Ryujinx.exe` for emulator runs
+  (existing `tekken5_ryujinx.sh`-style harnesses) — usable for PC gates/logs. Ryujinx .nro homebrew
+  launches are hijacked to fourcore (see 1.4), so hardware is the reliable autotests route.
+- **aarch64 EE FPU NaN divergence (found 12-10, RESOLVED same day)**: root cause was
+  `PS2_FAST_EE_FLOAT` (auto-defined on aarch64 in `runtime/include/ps2/fpu.hpp`): `host()` cut
+  exponent-255 operands to max-finite and `settle()` clamped results, plus host RN vs console
+  truncation, plus fast `cvt_s_w` rounding INT_MAX to 2^31. Fix: fast path is now opt-in only
+  (exact model is the default on every host; fast branch keeps an exponent-255 fallback to the
+  exact model), and `cvt_s_w` always uses the exact double path. Result: **9/9 cpu-ee_fpu cases
+  PASS on Switch hardware** (arithmetic verified modulo `[present]` log-splice artifacts in
+  extraction, normalized in the driver). Perf A/B: GoW2 cutscene first-heavy-15 **25.68 ms**
+  with exact EE float vs 25.69 ms fast-path baseline — no measurable cost in the fixed scene
+  (GPU-bound; EE-heavy gameplay scenes not yet A/B'd).
+
+## Session Canary Log
+- 2026-12-10 ~11:03 (tool calls ~31 this session; first canary under CLAUDE.md protocol adopted
+  mid-session): git status verified — zero `games/*/gen/*.cpp` edits, no binary blobs; dirty tree
+  = pre-existing deko/gpu work + this session's `host/main.cpp` guard (+16), `system.cpp` FZ (+15),
+  `gpu.cpp` subtrace tid fix, new `scripts/switch_bench.py` + this file. Hypothesis status:
+  FPU batch complete (4 PASS / 5 DIFF on aarch64, NaN pattern); active milestone M1 (Switch suite
+  expansion) + M3.1 (FZ gated). Next actions: (1) investigate aarch64 NaN path in recomp;
+  (2) 3.2 arbiter audit; (3) T5 gate re-run for guard/FZ tree changes.
+- 2026-12-10 ~11:52 (tool calls ~52 cumulative; canary #2): git status re-verified — zero
+  `games/*/gen/*.cpp` edits; session diffs now also `runtime/include/ps2/fpu.hpp` (exact-EE-float
+  fix). Hypothesis status: NaN divergence RESOLVED (9/9 FPU cases PASS on hardware, PC gate green,
+  GoW2 cutscene perf-neutral 25.68 ms). Active milestone M1 (suite expansion) / M3 (threading+FP).
+  Next 1–3 actions: (1) 3.2 arbiter-sleep audit of EE/VU/GS sync loops; (2) T5 Practice gate re-run
+  (guard+FZ+exact-EE tree); (3) remaining suite category batch (e.g. cpu-ee_simd) on hardware.
+- 2026-12-10 ~12:40 (tool calls ~74 cumulative; canary #3): git re-verified clean of
+  `games/*/gen/` edits; session diffs add `gs.cpp` capture tap, `gsreplay.cpp/.hpp`, CMake entry,
+  `main.cpp` CLI wiring, `switch_bench.py` CSV parse. Hypothesis: ring-level gsreplay mechanics
+  WORK (capture 67 MB/1138 presents clean; replay 3600 presents + CSV), but pixel fidelity is
+  limited by guest-RAM-sourced GIF transfers (black frames, batches 16k vs 252k). Next actions:
+  (1) submit-level (post::Job) capture for faithful replay, or accept ring traces with caveat;
+  (2) 3.2 arbiter audit; (3) T5 gate re-run.
+- 2026-12-10 ~12:55 (canary #4): **T5 Practice gate re-run PASS** on current tree (t5_ph6
+  `718936c3…`): Dragon's Nest Raven/Raven last-30 median 59.9 fps (59.8–60.1), frame p95
+  16.69 ms, screenshots verified — accumulated changes (RAM guard, FZ, exact EE float, gsreplay,
+  pthread fix) show no regression vs the 59.9 baseline. Git still clean of `games/*/gen/` edits.
+  Next: 3.2 arbiter audit; submit-level gsreplay capture; remaining suite categories.
+- 2026-12-10 ~13:40 (canary #5): GSR2 submit-level capture+replay implemented and hardware-run;
+  mechanics verified (3600 presents + CSV, no wedge after drawing-thread submit fix), fidelity
+  NOT achieved (lists 3× cheaper, black sampled frames, PC validation panic in gsreplay_submit).
+  Next: isolate missing live state for faithful replay (compare flush-path state vs replay);
+  3.2 arbiter audit remains queued.
+- 2026-12-10 ~15:45 (canary #6): GSR2 fidelity debug narrowed (present-suppression in ph16 did
+  not fix black/cheap lists; deferred-copy race suspected, `wait_idle` variant wedged display —
+  reverted). Mesa 26.3.1 cloned + Docker build running in background. Next: finish Mesa build,
+  swap SDK + _start gate + T5 spot-check; resume GSR2 fidelity (arena double-buffering in feeder
+  is the likely fix: restore into alternate arena, swap pointers at post time).
+- 2026-12-10 ~17:20 (canary #7): git verified — zero `games/*/gen/*.cpp` edits; session diffs add
+  `runtime/src/gs/queue.cpp` (arbiter fix), `CMakeLists.txt` (post-group libz for SDK EGL).
+  Hypothesis status: 3.2 DONE (audit + `wait_for_space` arbiter fix, cutscene 25.71 ms = baseline,
+  T5 gate 59.9 PASS on kept SDK). Mesa 26.3.1 unified build completed but REJECTED (T5 48.0 fps,
+  submit 10.7 vs 1.1 ms); kept SDK is danfromtico **26.2.4** (≥26.2.3 target, gate-green).
+  Card restored: GoW2 fp_best+best, T5 ph20oldsdk+gate launch (hashes verified).
+  Next: (1) 3.4 Core-3 watchdog; (2) 4.2 LTO CMake option + A/B; (3) FLIP install attempt;
+  (4) suite expansion (cpu-ee_simd batch); (5) 10-min soak for M2 exit gate.
+- 2026-12-10 ~19:50 (canary #8): git verified — zero `games/*/gen/*.cpp` edits; session diffs add
+  `spu2.cpp` watchdog, `switch_crash.cpp` PGO dump thread, `main.cpp` eager start, CMake
+  LTO/PGO options. Completed since #7: 3.4 watchdog verified on hardware; FLIP integrated
+  (flip-evaluator 1.7, `switch_bench.py flip`); M2 600 s soak PASS (0 device-lost, fps stable);
+  SIMD suite 6/6 on hardware (tally 15/55); 4.2 LTO A/B flat (25.73), 4.3 CMake PGO + 4.4 training
+  (184 gcda, eager-start fix) + 4.5 USE+LTO (25.69, flat) — all kept OFF by default.
+  Card restored (GoW2 fp_best+best `c1ae6b09…`/`920e30b0…`, T5 ph20oldsdk+gate launch).
+  Next: (1) remaining ~38 suite cases on hardware (builds running); (2) Album-refusal branch test;
+  (3) GSR2 double-buffer fidelity; (4) 3.3 early-FINISH revisit.

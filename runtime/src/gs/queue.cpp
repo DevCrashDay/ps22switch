@@ -329,7 +329,7 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
         if (tail_seen_ >= until_tail) break;
 #if defined(__EMSCRIPTEN__)
         emscripten_futex_wait(&freed_, seen, 1.0);
-#elif defined(__linux__) || defined(_WIN32)
+#elif defined(__linux__) || defined(_WIN32) || defined(__SWITCH__)
         futex_wait(freed_, seen, 1);
 #else
         (void)seen;

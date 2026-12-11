@@ -106,6 +106,7 @@ else()
         runtime/src/gs/gs.cpp
         runtime/src/gs/gif.cpp
         runtime/src/gs/queue.cpp
+        runtime/src/gs/gsreplay.cpp
         runtime/src/gs/raster.cpp
         runtime/src/iop/cpu.cpp
         runtime/src/iop/kernel.cpp
@@ -157,6 +158,37 @@ if(PS2_PIN)
     if(PS2_PIN_MEMORY)
         target_compile_definitions(ps2runtime ${PS2_API} PS2_PIN_MEMORY=1)
     endif()
+endif()
+# Phase 1 (4.2): GCC LTO for Switch builds. Compile with -flto -fno-fat-lto-objects, link with
+# -flto=2 -flto-partition=balanced (caps host RAM at link time). Off by default until A/B-proven.
+option(PS2_SWITCH_LTO "Switch: GCC LTO (-flto -fno-fat-lto-objects; link -flto=2 -flto-partition=balanced)" OFF)
+if(NINTENDO_SWITCH AND PS2_SWITCH_LTO)
+    add_compile_options(-flto -fno-fat-lto-objects)
+    add_link_options(-flto=2 -flto-partition=balanced)
+    target_compile_options(ps2runtime PUBLIC -flto -fno-fat-lto-objects)
+    target_link_options(ps2runtime PUBLIC -flto=2 -flto-partition=balanced)
+endif()
+# Phase 1 (4.3): on-Switch PGO. GENERATE instruments (LTO must be off; -fno-profile-values is
+# mandatory: libnx's -mtp=soft leaves tpidr_el0 == 0 and the value profiler crashes before main).
+# Profiles stream to sdmc:/switch/ps22switch/pgo/ (host/switch_crash.cpp __wrap_fopen + dump thread).
+# USE consumes a collected .gcda tree (PS2_PGO_DIR) with -fprofile-partial-training.
+set(PS2_SWITCH_PGO "OFF" CACHE STRING "Switch PGO: OFF, GENERATE or USE")
+set(PS2_PGO_DIR "" CACHE PATH "collected .gcda tree for PS2_SWITCH_PGO=USE")
+if(NINTENDO_SWITCH AND PS2_SWITCH_PGO STREQUAL "GENERATE")
+    if(PS2_SWITCH_LTO)
+        message(FATAL_ERROR "PS2_SWITCH_PGO=GENERATE needs LTO off (PS2_SWITCH_LTO=OFF)")
+    endif()
+    add_compile_options(-fprofile-generate -fno-profile-values -fprofile-correction -fprofile-prefix-path=${CMAKE_BINARY_DIR})
+    add_link_options(-fprofile-generate -Wl,--wrap=fopen)
+    target_compile_definitions(ps2runtime PUBLIC PS2_PGO_GEN=1)
+    target_compile_options(ps2runtime PUBLIC -fprofile-generate -fno-profile-values -fprofile-correction -fprofile-prefix-path=${CMAKE_BINARY_DIR})
+    target_link_options(ps2runtime PUBLIC -fprofile-generate -Wl,--wrap=fopen)
+elseif(NINTENDO_SWITCH AND PS2_SWITCH_PGO STREQUAL "USE")
+    if(NOT PS2_PGO_DIR)
+        message(FATAL_ERROR "PS2_SWITCH_PGO=USE needs -DPS2_PGO_DIR=<collected gcda dir>")
+    endif()
+    add_compile_options(-fprofile-use=${PS2_PGO_DIR} -fprofile-partial-training -fprofile-prefix-path=${CMAKE_BINARY_DIR} -Wno-error=coverage-mismatch)
+    target_compile_options(ps2runtime PUBLIC -fprofile-use=${PS2_PGO_DIR} -fprofile-partial-training -fprofile-prefix-path=${CMAKE_BINARY_DIR} -Wno-error=coverage-mismatch)
 endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # clang's vector builtins for GCC (the Switch build): see the top of this file
@@ -991,6 +1023,12 @@ if(PS2_GENERATED)
                 list(APPEND _sdl_new "${NVK_SDK}/lib/libglapi.a")
             elseif(NOT (l STREQUAL "drm_nouveau" OR l STREQUAL "-ldrm_nouveau"))
                 list(APPEND _sdl_new "${l}")
+            endif()
+        endforeach()
+        # The SDK EGL/glapi sit after the NVK --start-group, so their own deps (u_trace's gzopen, xmlconfig's expat) need a second copy here
+        foreach(lib expat zstd z)
+            if(EXISTS "${NVK_SDK}/lib/lib${lib}.a")
+                list(APPEND _sdl_new "${NVK_SDK}/lib/lib${lib}.a")
             endif()
         endforeach()
         set_target_properties(SDL2::SDL2-static PROPERTIES INTERFACE_LINK_LIBRARIES "${_sdl_new}")

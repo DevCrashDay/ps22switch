@@ -9,7 +9,10 @@ namespace ps2::gs::queue {
 
 enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Ref, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kDownloadTrip, kIdle,
     // PS2_VU_PIPE: what the VIF1 parsing thread hands to the thread that runs the vector programs, in stream order (vif.cpp)
-    kExecUnpack, kExecUnpackLanes, kExecRun, kExecCapture, kExecPath3Mask, kExecMpg, kExecDirect };
+    kExecUnpack, kExecUnpackLanes, kExecRun, kExecCapture, kExecPath3Mask, kExecMpg, kExecDirect,
+    // gsreplay (GSR2): the feeder thread has restored the globals submit() encodes from; the drawing
+    // thread (the only submitter) runs one recorded submit, with (Present) or without a surface view.
+    kGsReplaySubmit, kGsReplayPresent };
 
 enum class Role { Emulation, Vu, Render };
 

@@ -2312,6 +2312,51 @@ void post_present() {
     }
 }
 
+// PS2_GS_CAPTURE=<path>: record the render-ring stream exactly as the drawing thread consumes it
+// (type, arg0, arg1, payload per message, "GSR1" file header) for gsreplay (gsreplay.cpp).
+// PS2_GS_CAPTURE_FRAMES=<n> stops after n presents, PS2_GS_CAPTURE_MAXMB=<n> after n MiB.
+namespace {
+struct GsCapture {
+    std::FILE *f = nullptr;
+    std::uint32_t presents = 0;
+    std::uint32_t max_presents = 0;
+    std::uint64_t bytes = 0, max_bytes = 0;
+    bool started = false, done = false;
+    void note(const queue::Header &h, const std::uint8_t *payload) {
+        if (done) return;
+        if (!started) {
+            started = true;
+            const char *path = std::getenv("PS2_GS_CAPTURE");
+            if (!path || !*path) { done = true; return; }
+            f = std::fopen(path, "wb");
+            if (!f) { std::fprintf(stderr, "[gscap] cannot open %s\n", path); done = true; return; }
+            std::setvbuf(f, nullptr, _IOFBF, 1 << 20);
+            const char magic[4] = {'G', 'S', 'R', '1'};
+            std::fwrite(magic, 1, 4, f);
+            const char *fr = std::getenv("PS2_GS_CAPTURE_FRAMES");
+            max_presents = fr ? static_cast<std::uint32_t>(std::atol(fr)) : 0;
+            const char *mb = std::getenv("PS2_GS_CAPTURE_MAXMB");
+            max_bytes = mb ? static_cast<std::uint64_t>(std::atol(mb)) << 20 : 0;
+            std::fprintf(stderr, "[gscap] recording to %s (stop after %u presents, %llu MiB)\n", path, max_presents,
+                         static_cast<unsigned long long>(max_bytes >> 20));
+        }
+        if (!f) return;
+        const std::uint32_t rec[4] = {h.type & ~queue::Ring::kSpilled & ~queue::Ring::kLent, h.arg0, h.arg1, h.bytes};
+        std::fwrite(rec, 4, 4, f);
+        if (h.bytes && payload) std::fwrite(payload, 1, h.bytes, f);
+        bytes += 16 + h.bytes;
+        if (h.type == queue::kPresent) ++presents;
+        if ((max_presents && presents >= max_presents) || (max_bytes && bytes >= max_bytes)) {
+            std::fclose(f);
+            f = nullptr;
+            done = true;
+            std::fprintf(stderr, "[gscap] done: %u presents, %llu bytes\n", presents, static_cast<unsigned long long>(bytes));
+        }
+    }
+};
+GsCapture g_gscap;
+}  // namespace
+
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
     queue::role() = queue::Role::Render;
     queue::Header h;
@@ -2339,6 +2384,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             step_cpu = hitch::thread_cpu_ms();
             if (!cpu_at_start) cpu_at_start = step_cpu;
         }
+        g_gscap.note(h, payload);
         switch (h.type) {
         case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
         case queue::kGifReset: gif::render_reset(); break;
@@ -2358,6 +2404,16 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             presented = true;
             break;
         }
+        case queue::kGsReplaySubmit:
+#ifdef PS2_GPU
+            gpu::gsreplay_submit(false);
+#endif
+            break;
+        case queue::kGsReplayPresent:
+#ifdef PS2_GPU
+            gpu::gsreplay_submit(true);
+#endif
+            break;
         case queue::kState: serve_state(payload); break;
         case queue::kIdle:
             flush_and_wait();

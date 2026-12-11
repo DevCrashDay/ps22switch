@@ -515,6 +515,23 @@ WGPUFuture wgpuAdapterRequestDevice(WGPUAdapter, WGPUDeviceDescriptor const *des
         if (info.callback) info.callback(WGPURequestDeviceStatus_Error, nullptr, text("no memory for the image descriptors"), info.userdata1, info.userdata2);
         return WGPUFuture{1};
     }
+    // PS2_GPU_SUBMIT_THREAD=1/2: pre-allocate both staging blocks and every encoder command slot here. Creation
+    // allocations under g_lock (32 MB staging, 1 MiB slot CmdBufs) deadlock the hw hand-over when the drawing thread
+    // records while the submit thread runs jobs.
+    if (std::getenv("PS2_GPU_SUBMIT_THREAD") && std::strcmp(std::getenv("PS2_GPU_SUBMIT_THREAD"), "0") != 0) {
+        const std::uint32_t flags = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
+        d->staging[0] = d->gpu.allocate(WGPUDeviceImpl::kStagingBytes, flags);
+        d->staging[1] = d->gpu.allocate(WGPUDeviceImpl::kStagingBytes, flags);
+        unsigned made = 0;
+        for (auto &slot : d->slots) {
+            slot.memory = d->gpu.allocate(1024 * 1024, flags);
+            if (!slot.memory) break;
+            slot.commands = dk::CmdBufMaker{d->gpu.device()}.create();
+            dkCmdBufAddMemory(slot.commands, slot.memory->block, 0, slot.memory->size);
+            ++made;
+        }
+        std::fprintf(stderr, "[deko] submit-thread prealloc: %u/%u encoder slots\n", made, WGPUDeviceImpl::kCommandSlots);
+    }
     (void)descriptor;
     std::fprintf(stderr, "[deko] device open (deko3d)\n");
     if (info.callback) info.callback(WGPURequestDeviceStatus_Success, d, text(""), info.userdata1, info.userdata2);
@@ -569,7 +586,15 @@ void wgpuBufferRelease(WGPUBuffer b) {
 }
 
 void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, std::uint64_t offset, void const *data, std::size_t size) {
+    const auto subtrace = [](const char *s) {
+        if (std::FILE *f = std::fopen("subtrace.txt", "a")) {
+            std::fprintf(f, "[qw t%llu] %s", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pthread_self())), s);
+            std::fclose(f);
+        }
+    };
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace("[qw] entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace("[qw] locked\n");
     if (!queue || !buffer || !data || !size) return;
     if (offset + size > buffer->size) {
         queue->device->error("queue write past the end of a buffer");
@@ -583,7 +608,15 @@ void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, std::uint64_t offs
     std::uint32_t from_offset = d->staging_used;
     if (from && size <= from->size - from_offset) {
         d->staging_used = static_cast<std::uint32_t>(std::min<std::size_t>((from_offset + size + 15) & ~std::size_t{15}, from->size));
-    } else {  // more than the block holds in one frame: this write gets a block of its own, freed with the submission that reads it
+    } else if (d->staging[d->staging_at ^ 1u] && size <= d->staging[d->staging_at ^ 1u]->size) {
+        // PS2_GPU_SUBMIT_THREAD: switch to the other pre-allocated block instead of allocating under g_lock (the
+        // 32 MB dkMemBlockMaker.create() there deadlocked the hw hand-over). Pending writes hold shared_ptrs, so the
+        // flip at submit stays correct; staging_used is the current block's cursor, reset by the flip.
+        d->staging_at ^= 1u;
+        from = d->staging[d->staging_at];
+        from_offset = 0;
+        d->staging_used = static_cast<std::uint32_t>(std::min<std::size_t>((size + 15) & ~std::size_t{15}, from->size));
+    } else {  // more than a whole block holds: this write gets a block of its own, freed with the submission that reads it
         from = d->gpu.allocate(size, flags);
         from_offset = 0;
     }
@@ -591,8 +624,10 @@ void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, std::uint64_t offs
         d->error("no memory for a queue write");
         return;
     }
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace("[qw] memcpy\n");
     std::memcpy(from->cpu + from_offset, data, size);
     d->writes.push_back({std::move(from), buffer->memory, from_offset, static_cast<std::uint32_t>(offset), static_cast<std::uint32_t>(size)});
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace("[qw] done\n");
     queue->device->gpu.note_cpu_write();
 }
 
@@ -1101,7 +1136,15 @@ void wgpuRenderPipelineRelease(WGPURenderPipeline p) { delete p; }
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice d, WGPUCommandEncoderDescriptor const *) {
+    const auto subtrace_e = [](const char *s) {
+        if (std::FILE *f = std::fopen("subtrace.txt", "a")) {
+            std::fprintf(f, "[enc t%llu] %s", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pthread_self())), s);
+            std::fclose(f);
+        }
+    };
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_e("create entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_e("create locked\n");
     trace("create command encoder");
     auto *e = new WGPUCommandEncoderImpl;
     e->device = d;
@@ -1418,7 +1461,15 @@ void wgpuRenderPassSetAreaHint(std::uint32_t, std::uint32_t, std::uint32_t, std:
 }
 
 WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder e, WGPUCommandBufferDescriptor const *) {
+    const auto subtrace_f = [](const char *s) {
+        if (std::FILE *f = std::fopen("subtrace.txt", "a")) {
+            std::fprintf(f, "[fin t%llu] %s", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pthread_self())), s);
+            std::fclose(f);
+        }
+    };
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_f("finish entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_f("finish locked\n");
     if (!e) return nullptr;
     auto *c = new WGPUCommandBufferImpl;
     c->memory = e->memory;
@@ -1433,7 +1484,15 @@ WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder e, WGPUCommandBuff
 void wgpuCommandBufferRelease(WGPUCommandBuffer c) { delete c; }  // its memory is held by the device until the GPU is done with it
 
 void wgpuQueueSubmit(WGPUQueue queue, std::size_t count, WGPUCommandBuffer const *commands) {
+    const auto subtrace2 = [](const char *s) {
+        if (std::FILE *f = std::fopen("subtrace.txt", "a")) {
+            std::fprintf(f, "[qs t%llu] %s", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pthread_self())), s);
+            std::fclose(f);
+        }
+    };
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace2("submit entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace2("submit locked\n");
     trace("submit %zu command buffers", static_cast<std::size_t>(count));
     if (!queue || !count) return;
     WGPUDeviceImpl *d = queue->device;
@@ -1477,7 +1536,9 @@ void wgpuQueueSubmit(WGPUQueue queue, std::size_t count, WGPUCommandBuffer const
         d->timing.sent[d->timing.at] = true;
     }
     stage("submit %u: handing it to the queue", d->submits + 1);
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace2("before gpu.submit\n");
     d->gpu.submit(false);
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace2("after gpu.submit\n");
     if (timed) d->timing.at ^= 1u;
     stage("submit %u: the queue has it", d->submits + 1);
     d->send_slots();

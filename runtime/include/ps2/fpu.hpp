@@ -160,14 +160,9 @@ inline std::uint32_t from_fixed(std::int32_t v, int fraction) {
 }
 
 inline std::uint32_t cvt_w_s(std::uint32_t x) { return to_fixed(x, 0); }
-#if defined(__aarch64__) && !defined(PS2_FAST_EE_FLOAT)
-#define PS2_FAST_EE_FLOAT 1
-#endif
-#ifdef PS2_FAST_EE_FLOAT
-inline std::uint32_t cvt_s_w(std::uint32_t v) { return std::bit_cast<std::uint32_t>(static_cast<float>(static_cast<std::int32_t>(v))); }
-#else
+// The console truncates this conversion (INT_MAX gives 0x4EFFFFFF, not the host's round-to-nearest
+// 0x4F000000), so the exact double path runs on every host; it is not a hot operation.
 inline std::uint32_t cvt_s_w(std::uint32_t v) { return from_fixed(static_cast<std::int32_t>(v), 0); }
-#endif
 
 // The Emotion Engine's own FPU (COP1), as the hardware tests show it. The functions above are shared with the vector
 // units, whose arithmetic differs in the last bit and in the flags, so they stay as they are. Here:
@@ -254,11 +249,11 @@ inline Value negated(Value v) {
     return v;
 }
 
-// PS2_FAST_EE_FLOAT: the host's FPU instead of the exact model above and below (round to nearest, not the console's last bit). Only the
-// ends of the range are put right: too large gives the largest finite number, too small a zero.
-#if defined(__aarch64__) && !defined(PS2_FAST_EE_FLOAT)
-#define PS2_FAST_EE_FLOAT 1
-#endif
+// PS2_FAST_EE_FLOAT (opt-in only, e.g. -DPS2_FAST_EE_FLOAT=1): the host's FPU instead of the exact model above and below
+// (round to nearest, not the console's last bit). Only the ends of the range are put right: too large gives the largest
+// finite number, too small a zero. Not the default even on aarch64: the Switch FPU autotests showed the host path
+// diverges from the console in the last bit (truncation) and in exponent-255 bit patterns; the exact model below
+// matches the hardware tests on every host. (The fast path keeps its exponent-255 fallback to the exact model.)
 #ifdef PS2_FAST_EE_FLOAT
 // an operand as the console reads it: a denormal is a zero, and there is no infinity or NaN (cut at the largest finite number)
 inline float host(std::uint32_t x) {
@@ -274,11 +269,31 @@ inline std::uint32_t settle(std::uint32_t &fcr, float r) {
     }
     return e ? x : (x & kSign);
 }
-inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(a) + host(b)); }
-inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(a) - host(b)); }
-inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(a) * host(b)); }
-inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(acc) + host(a) * host(b)); }
-inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return settle(fcr, host(acc) - host(a) * host(b)); }
+// Exponent 255 is an ordinary number to the console (pack() above keeps its bit patterns, which the
+// hardware tests read back), but host() would cut it to the largest finite number and the host FPU
+// would not keep its payloads. Those operands are rare outside the tests: send them to the exact
+// model below and keep the host FPU for everything else.
+inline bool expoff(std::uint32_t x) { return (x & 0x7F800000u) == 0x7F800000u; }
+inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+    if (expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(a), unpack(b)));
+    return settle(fcr, host(a) + host(b));
+}
+inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+    if (expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(a), negated(unpack(b))));
+    return settle(fcr, host(a) - host(b));
+}
+inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+    if (expoff(a) || expoff(b)) return pack(fcr, mul_value(a, b));
+    return settle(fcr, host(a) * host(b));
+}
+inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+    if (expoff(acc) || expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(acc), mul_value(a, b)));
+    return settle(fcr, host(acc) + host(a) * host(b));
+}
+inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+    if (expoff(acc) || expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(acc), negated(mul_value(a, b))));
+    return settle(fcr, host(acc) - host(a) * host(b));
+}
 #else
 inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     return pack(fcr, add_value(unpack(a), unpack(b)));
@@ -330,10 +345,9 @@ inline std::uint32_t div(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     }
     if (!(a & kAbs)) return sign;
 #ifdef PS2_FAST_EE_FLOAT
-    return settle(fcr, host(a) / host(b));
-#else
-    return divide(fcr, a, b);
+    if (!expoff(a) && !expoff(b)) return settle(fcr, host(a) / host(b));
 #endif
+    return divide(fcr, a, b);
 }
 
 // Square root of the absolute value, rounded to nearest; a negative operand raises the invalid flag.
@@ -342,7 +356,7 @@ inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
     x = flush(x) & kAbs;
     if (!x) return 0;
 #ifdef PS2_FAST_EE_FLOAT
-    return settle(fcr, std::sqrt(host(x)));
+    if (!expoff(x)) return settle(fcr, std::sqrt(host(x)));
 #endif
     const int e = static_cast<int>(exponent(x)) - 127;
     const std::uint64_t n = static_cast<std::uint64_t>(mantissa(x)) << ((e & 1) ? 24 : 23);
@@ -369,12 +383,11 @@ inline std::uint32_t rsqrt(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b)
     }
 #ifdef PS2_FAST_EE_FLOAT
     if (!(a & kAbs)) return a & kSign;
-    return settle(fcr, host(a) / std::sqrt(host(b & kAbs)));
-#else
+    if (!expoff(a) && !expoff(b)) return settle(fcr, host(a) / std::sqrt(host(b & kAbs)));
+#endif
     const std::uint32_t root = sqrt(fcr, b);
     if (!(a & kAbs)) return a & kSign;
     return pack(fcr, mul_value(a, divide(fcr, kOne, root), false));
-#endif
 }
 
 }

@@ -3,6 +3,9 @@
 extern "C" void ps2_switch_malloc_stats();
 #endif
 extern "C" void ps2_switch_sample_me();  // host/switch_crash.cpp
+#ifdef PS2_PGO_GEN
+extern "C" void ps2_pgo_start();  // host/switch_crash.cpp
+#endif
 #endif
 #include "crash.hpp"
 #include "ps2/crash.hpp"
@@ -11,6 +14,7 @@ extern "C" void ps2_switch_sample_me();  // host/switch_crash.cpp
 #include "ps2/hide_home.hpp"
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
+#include "ps2/gsreplay.hpp"
 #include "ps2/ee_live.hpp"
 #include "ps2/vu_live.hpp"
 #include "ps2/deko_stage0.h"
@@ -925,6 +929,9 @@ int main(int argc, char **argv) {
         romfsInit();
         std::atexit([] { romfsExit(); });
     }
+#ifdef PS2_PGO_GEN
+    ps2_pgo_start();
+#endif
 #endif
 #ifdef _WIN32
     ps2::host::reserve_crash_stack();
@@ -993,6 +1000,22 @@ int main(int argc, char **argv) {
         if (cores) svcSetThreadCoreMask(CUR_THREAD_HANDLE, -1, static_cast<u32>(cores));
         std::fprintf(stderr, "[cores] this process may use cores 0x%llx\n", static_cast<unsigned long long>(cores));
     }
+    {
+        // Title-takeover RAM guard: started from the Album (hbmenu) applet this process gets only the small
+        // applet pool (about 442 MiB total), where launched as its own title - hold R while starting a game,
+        // or an installed title - it gets the full application pool. __libnx_initheap above already adapts
+        // its GPU reserve to the pool size, but a PS2 game cannot run usefully in the small one: refuse here,
+        // in plain words, instead of dying later inside an allocation. PS2_ALLOW_LOW_RAM=1 in launch.txt
+        // overrides (for tests that want the small-pool path).
+        u64 total = 0;
+        svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+        const bool takeover = total >= (u64{2} << 30);
+        std::fprintf(stderr, "[ram-guard] total memory %llu MiB (%s)\n", static_cast<unsigned long long>(total >> 20),
+                     takeover ? "title takeover" : "album applet");
+        const char *allow = std::getenv("PS2_ALLOW_LOW_RAM");
+        if (!takeover && !(allow && allow[0] == '1'))
+            return switch_error("Not enough memory: this homebrew was started from the Album (hbmenu) applet, which gives it only a small part of the Switch's RAM.\n\nStart it as its own title instead: hold R while starting any installed game to open the homebrew menu (title takeover), then pick this title there.");
+    }
     std::vector<std::string> switch_args;
     std::vector<char *> switch_argv;
     if (argc < 2) {
@@ -1006,11 +1029,19 @@ int main(int argc, char **argv) {
         argv = switch_argv.data();
     }
 #endif
+    // --gsreplay <trace> [--gsreplay-frames <n>]: replay a recorded render-queue stream (PS2_GS_CAPTURE)
+    // instead of running a guest program (gsreplay.cpp). No disc or program is needed.
+    std::string gsreplay_path;
+    std::uint32_t gsreplay_frames = 3600;
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (std::strcmp(argv[i], "--gsreplay") == 0) gsreplay_path = argv[++i];
+        else if (std::strcmp(argv[i], "--gsreplay-frames") == 0) gsreplay_frames = static_cast<std::uint32_t>(std::atol(argv[++i]));
+    }
     // A game packed into this very file (tools/ps2_disc_toolkit bundle) starts with no program: the disc comes from
     // the file itself and the saves go beside it. Any option after the name still works (--frames, --window, ...).
     ps2::disc::SelfBundleInfo bundle_info;
     const bool use_self_bundle = (argc < 2 || argv[1][0] == '-') && ps2::disc::detect_self_bundle(&bundle_info);
-    if ((argc < 2 || argv[1][0] == '-') && !use_self_bundle && !ps2::disc::bundle_problem().empty()) {
+    if ((argc < 2 || argv[1][0] == '-') && !use_self_bundle && gsreplay_path.empty() && !ps2::disc::bundle_problem().empty()) {
         // A game too big for one Windows program file comes as the program plus a data file beside it; that file is missing or
         // damaged. Said in plain words (a box on a double-click, where no console shows).
         const std::string problem = ps2::disc::bundle_problem();  // already in the log ([disc-bundle] ...)
@@ -1163,6 +1194,8 @@ int main(int argc, char **argv) {
         else if (a == "--replay-continue") ps2::g_options.replay_continue = true;
         else if (a == "--rtc" && i + 1 < argc) ps2::g_options.rtc_epoch = std::strtoull(argv[++i], nullptr, 10);
         else if (a == "--quick-dir" && i + 1 < argc) ps2::g_options.quick_dir = argv[++i];
+        else if (a == "--gsreplay" && i + 1 < argc) gsreplay_path = argv[++i];
+        else if (a == "--gsreplay-frames" && i + 1 < argc) gsreplay_frames = static_cast<std::uint32_t>(std::atol(argv[++i]));
         else return usage();
     }
 
@@ -1182,7 +1215,7 @@ int main(int argc, char **argv) {
         ps2::g_options.frame_capture_frames.end());
 
     std::string program_location = program;
-    if (from_disc) {
+    if (from_disc && gsreplay_path.empty()) {
         if (ps2::g_options.disc_path.empty()) return usage();
         if (!ps2::disc::open(ps2::g_options.disc_path)) {
             std::fprintf(stderr, "[elf] cannot open disc image %s\n", ps2::g_options.disc_path.c_str());
@@ -1280,7 +1313,7 @@ int main(int argc, char **argv) {
     // The libraries go next to the game like the vector programs'; entries.txt and overlays\ of the game folder get what was found.
     {
         const std::string setting = ps2::os::env("PS2_EE_LIVE");
-        if (setting != "0" && setting != "off" && (window || !setting.empty() || use_self_bundle)) {
+        if (gsreplay_path.empty() && setting != "0" && setting != "off" && (window || !setting.empty() || use_self_bundle)) {
             std::string cache = setting.empty() || setting == "1" || setting == "on" ? ps2::os::utf8(data_dir / "ee-live") : setting;
             if (use_self_bundle && (setting.empty() || setting == "1" || setting == "on")) {
                 const std::string packed = ps2::disc::ensure_bundle_live_cache("ee-live");  // libraries packed with the game
@@ -1301,6 +1334,10 @@ int main(int argc, char **argv) {
         if (std::getenv("PS2_EE_SAMPLE")) ps2_switch_sample_me();  // sample the emulation thread (host/switch_crash.cpp)
 #endif
         ps2::crash::test_here("emu");
+        if (!gsreplay_path.empty()) {
+            const char *csv = std::getenv("PS2_GS_BENCH_CSV");
+            return ps2::gsreplay_run(gsreplay_path.c_str(), gsreplay_frames, csv && *csv ? csv : "gsreplay.csv");
+        }
         std::uint32_t entry = 0;
         const bool loaded = from_disc ? ps2::load_elf(disc_elf, entry) : ps2::load_elf(program, entry);
         if (!loaded) {

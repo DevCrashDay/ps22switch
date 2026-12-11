@@ -1,7 +1,7 @@
 // Made by scripts/wgsl_spirv.py from runtime/src/gs/gpu/gs.wgsl, hw.wgsl and blit.wgsl: do not edit, run the script again after changing them.
 // gs.wgsl hash aaf2b0d8d5776464
 // gs.wgsl sha256 364cccf4ba12bda0c86ab6420c367f154a1c5beb996428147f6d5394d6d17ea3
-// hw.wgsl sha256 af1258b04ace46f7a69434691d816b759230e3fbe0bef11d6bfcc2d266ae54d9
+// hw.wgsl sha256 35410c26d0e4ae83705d989ba19ec420c2ca352e75394a34e31e02cebcf5c022
 // blit.wgsl sha256 f9a22b5027d7f4e0fdfa91eac5b679c602133dca81070112c1f475559e08727b
 #include "spirv.hpp"
 

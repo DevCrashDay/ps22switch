@@ -56,6 +56,11 @@ bool attach_surface(const SurfaceTarget &target);
 void resize_surface(std::uint32_t width, std::uint32_t height);
 bool has_surface();
 bool present(const DisplaySource &src);
+
+// gsreplay GSR2 (submit-level trace, PS2_GS_CAPTURE2): replay recorded submits through submit() itself.
+bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path);
+// One recorded submit, run on the drawing thread (the only submitter) at the feeder's request.
+void gsreplay_submit(bool present);
 std::uint32_t scale();
 void set_scale(std::uint32_t s);
 double busy_ms();

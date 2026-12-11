@@ -968,6 +968,11 @@ std::size_t run(int unit, const std::uint32_t *words, std::size_t count, std::ui
                     u.stalled = true;
                     hw::intc_raise(5u);
                 }
+                // Run the unpack on the dry buffer so this shadow copy tracks the row registers the
+                // vector thread's kernels update (modes 2/3); unpack() itself skips modes 0/1 when dry.
+                // Without this the emulation thread's VIF1 row state stays at its initial value while
+                // the vector thread's copy advances (dma/vif-stmod on hardware).
+                unpack(unit, cmd, words + start, c);
                 pos = start + need;
                 continue;
             }
