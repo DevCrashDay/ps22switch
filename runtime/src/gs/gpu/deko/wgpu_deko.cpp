@@ -43,6 +43,9 @@ namespace {
 // One lock for the whole shim, as the Vulkan one has: gpu.cpp submits the frame from the emulation thread and presents it from the window
 // thread (gpu::present_surface), and both go through the same deko3d queue, swap chain and command memory.
 std::recursive_mutex g_lock;
+// (Holder tracking that briefly lived here found the 3.3 deadlock: a stray file-scope lock_guard on
+// g_lock, removed below at the bind-group helpers. Plain lock_guards restored after measurement showed
+// the tracking wrapper itself cost frames in the Tekken 5 gate.)
 
 WGPUStringView text(const char *s) { return WGPUStringView{s, std::strlen(s)}; }
 
@@ -708,7 +711,6 @@ void wgpuTextureViewRelease(WGPUTextureView v) {
 // ---------------------------------------------------------------------------------------------------------------------------------
 
 namespace {
-    std::lock_guard<std::recursive_mutex> hold(g_lock);
 
 DkCompareOp to_compare(WGPUCompareFunction f) {
     switch (f) {

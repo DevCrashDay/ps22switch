@@ -733,6 +733,8 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     } render_profile;
 #endif
     ps2::init_graphics();
+    ps2::vu::init_exact_gates();       // PS2_VU_EXACT / PS2_VU4_EXACT into plain globals (vu.hpp: per-op guard cost)
+    ps2::vu::v4::init_exact_gate();
     ps2::g_options.on_vblank = [] { ps2::post_present(); };
     const std::string pictures = ps2::g_options.frames_dir;
     ps2::g_options.frames_dir.clear();  // the emulation thread must not read the picture back itself

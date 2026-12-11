@@ -316,6 +316,23 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   `_start` gate verified on every build pushed this session (guardrail 3).
 
 ## Open regressions / hardware quirks
+- **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
+  repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,
+  then stop (extra PLUS confirms modes). Long blind waits (100 s) wasted many runs.
+- **hbmenu navigation (verified 12-11)**: takeover opens `/switch/atmosphere/contents`; route is
+  B → `/switch/`, RIGHT×8 → `ps22switch`, A, then RIGHT×1 from ★Tekken 4 → ★Tekken 5 tile
+  (screenshot-verify the top label before A; tiles are scanned nros by title, folders bench/pgo/
+  Tekken Tag are decoys). T5 built binary must carry SWITCH_TITLE "Tekken 5" (a GoW2-titled build
+  pushed into the Tekken-5 folder shows as a second "God of War II" tile and runs GoW2 guest code
+  against the T5 disc).
+- **Tekken 5 gate regression found+fixed (12-11)**: current tree measured 52.5–53.3 fps on the
+  Practice Dragon's Nest gate vs 59.9 for `t5_ph20oldsdk` (re-verified 59.9 same day, so not drift).
+  Exonerated by A/B: submit thread ON (51.5), dry VIF unpack OFF (53.3), exact-path noinline alone
+  (53.25), PS2_WAIT_STATS (gate-exact launch also 52.9). Cause: per-op `__cxa_guard` checks from
+  function-local statics in `vu_exact()`/`vu4_exact()` (macro+VU4 ops run millions/frame in compiled
+  VU bodies) — replaced with plain globals initialized once in `main()` (`init_exact_gates`):
+  55.9 fps. Further: DekoHold lock wrapper reverted to plain lock_guards and `neon_trunc` marked
+  noinline (ph76 measurement pending at this writing).
 - sys-autopilot virtual pad intermittently dead (worked 2026-12-09, dead 2026-12-10 morning,
   revived after console reboot 2026-12-10; `controllerAttached` tracks attachment). Always verify
   the selected HOME tile by screenshot before pressing A. No direct-launch tool exists.
@@ -401,3 +418,15 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   T5 ph20oldsdk+gate launch; hashes verified). Phase 1 exit gates: M1 tally gate met only in
   exact config (54/55); M2 PASS (26.2.4 kept, soak clean); M3 partial (3.3 parked w/ repro);
   M4 pipeline complete, gain gate unmet (kept OFF).
+- 2026-12-11 (canary #10): GSR3 committed (`02b4125`, menu pixel-perfect, timing matches live).
+  M4 unblock: [wait-stats] emu-CPU line exists but read **0.00 ms/frame on Switch** —
+  `clock_gettime(CLOCK_THREAD_CPUTIME_ID)` fails under libnx; fixed in `queue.cpp` via
+  `svcGetInfo(InfoType_ThreadTickCount, CUR_THREAD_HANDLE, Total)` @19200 Hz (HW verify pending
+  plain build). VU4 triace: GCC verified to fuse vmul+vadd intrinsics into fmla, but VU4 madd
+  has flush() AND between mul and add (fusion blocked); macro madd uses explicit vfmaq — FP_CONTRACT
+  hypothesis unlikely; cheaper exact add (NEON intrinsics, guard-bit semantics) remains the fix,
+  deferred. 3.3 audit: g_lock is recursive; Gpu::wait has 4 s fence timeout — hang is lock/priority
+  starvation or staging; next step PS2_SUBMIT_TRACE=1 subtrace repro on T5. PGO GENERATE (STW)
+  build in progress; plain build with cpu fix also building. Hypotheses: M4 gain gate needs
+  cpu_active A/B (LTO/PGO/FZ) once telemetry verified; Rhodes nav still blocked (live menu
+  screenshots black at +40–115 s though log shows 59.9 fps presenting — screenshot path flaky).

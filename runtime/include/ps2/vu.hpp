@@ -95,8 +95,14 @@ inline float32x4_t neon_splat(std::uint32_t w) { return neon_clamp_in(vdupq_n_u3
 // PS2_VU_EXACT=1 computes in f64x2 instead: products of f32 operands are exact there (48-bit
 // mantissas fit) and sums lose nothing the truncation would keep for exponent differences up to 29
 // (beyond that the smaller operand vanishes in both models), then truncates like fp::from_double.
-inline bool vu_exact() { static const bool on = std::getenv("PS2_VU_EXACT") != nullptr; return on; }
-inline float32x4_t neon_trunc(float64x2_t lo, float64x2_t hi) {
+// Read once by init_exact_gates() (host main, after the launch.txt environment is applied) into plain
+// globals: compiled VU bodies call these ops millions of times a frame, and a function-local static's
+// __cxa_guard check per call (plus the out-of-line weak function) cost the Tekken 5 Practice gate
+// 59.9 -> ~53 fps (measured 2026-12-11, submit thread and dry VIF unpack exonerated by A/B).
+inline bool g_vu_exact = false;
+inline void init_exact_gates() { g_vu_exact = std::getenv("PS2_VU_EXACT") != nullptr; }
+inline bool vu_exact() { return g_vu_exact; }
+[[gnu::noinline]] inline float32x4_t neon_trunc(float64x2_t lo, float64x2_t hi) {  // noinline: exact-only path, keep it out of every compiled VU body (see g_vu_exact note)
     alignas(16) double buf[4];
     vst1q_f64(buf, lo);
     vst1q_f64(buf + 2, hi);
@@ -439,7 +445,10 @@ PS2_VU4 u32x4 mul_flushed_rn(u32x4 a, u32x4 b, u32x4 &bad) {
 }
 #endif
 // fp::add of two operands that went through flush().
-PS2_VU4 u32x4 add_flushed_exact(u32x4 a, u32x4 b, u32x4 &bad) {
+// noinline: the exact path is reached only under PS2_VU4_EXACT; keeping it out of line stops every
+// compiled VU0 body from carrying both implementations (measured 2026-12-11: Tekken 5 Practice gate
+// fell 59.9 -> 52.9 fps with the exact bodies inlined everywhere, icache pressure on Cortex-A57).
+[[gnu::noinline]] PS2_VU4 u32x4 add_flushed_exact(u32x4 a, u32x4 b, u32x4 &bad) {
     const u32x4 swap = (u32x4)((s32x4)(b & 0x7FFFFFFFu) > (s32x4)(a & 0x7FFFFFFFu));
     const u32x4 x = (a ^ b) & swap;
     const u32x4 big = a ^ x;
@@ -470,7 +479,7 @@ PS2_VU4 u32x4 add_flushed_exact(u32x4 a, u32x4 b, u32x4 &bad) {
 
 // fp::mul of two operands that went through flush(). The product of two floats is exact as a double; without its low
 // 29 bits it is a float. A result of exactly 2^-126 is marked: a product just below it rounds up to it on the way back.
-PS2_VU4 u32x4 mul_flushed_exact(u32x4 a, u32x4 b, u32x4 &bad) {
+[[gnu::noinline]] PS2_VU4 u32x4 mul_flushed_exact(u32x4 a, u32x4 b, u32x4 &bad) {
     const f64x4 p = __builtin_convertvector((f32x4)a, f64x4) * __builtin_convertvector((f32x4)b, f64x4);
     const u32x4 r = (u32x4)__builtin_convertvector((f64x4)((u64x4)p & static_cast<std::uint64_t>(0xFFFFFFFFE0000000ull)), f32x4);
     const u32x4 m = r & 0x7FFFFFFFu;
@@ -478,7 +487,9 @@ PS2_VU4 u32x4 mul_flushed_exact(u32x4 a, u32x4 b, u32x4 &bad) {
     return flush(r);
 }
 
-inline bool vu4_exact() { static const bool on = std::getenv("PS2_VU4_EXACT") != nullptr; return on; }
+inline bool g_vu4_exact = false;
+inline void init_exact_gate() { g_vu4_exact = std::getenv("PS2_VU4_EXACT") != nullptr; }
+inline bool vu4_exact() { return g_vu4_exact; }
 PS2_VU4 u32x4 add_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
 #if defined(__aarch64__) && !defined(PS2_VU4_EXACT)
     if (!vu4_exact()) return add_flushed_rn(a, b, bad);
