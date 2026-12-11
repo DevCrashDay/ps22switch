@@ -99,11 +99,12 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   (Atmosphere fatal error)** — deko3d allocations exceed the ~442 MiB pool, which is exactly
   why the guard refuses by default. Retry route: title takeover (hold R + launch a title).
   **Refusal branch exercised (12-11)**: launched the autotests NRO from Album (Applet Mode
-  hbmenu) WITHOUT `PS2_ALLOW_LOW_RAM`: no Atmosphere fatal (uptime continuous), app exited
-  immediately (no `ps2run.log` created — guard fires before log init), display left black and
-  sys-autopilot's screenshot/FTP services wedged (physical power-cycle needed to revive them;
-  switch_error text itself not captured). Refusal works; error-screen rendering under applet
-  framebuffer is the remaining cosmetic gap.
+  hbmenu) WITHOUT `PS2_ALLOW_LOW_RAM`: **fatal crash (Atmosphere abort, desc 0xFFE) before the
+  guard** — crash PC in NVK init code, no ps2run.log ever created. Repeated 3× (incl. after the
+  applet-type guard fix): the abort precedes `main()`'s guard entirely (early init in the applet
+  pool), so Album launches of ps2run builds are **unsupported** until the early-init memory path
+  is reworked; switch_error itself is now applet-gated (log + clean return) for the takeover path.
+  Documented launch requirement remains title takeover.
   Pre-existing `__libnx_initheap` already adapts the GPU reserve by pool size (512 MiB vs 128 MiB).
 - 1.2 gsreplay capture/replay: **mechanics implemented, fidelity limited**. Capture:
   `PS2_GS_CAPTURE=<path>` (+`_FRAMES`/`_MAXMB` stops) taps the render ring consumer-side in
@@ -254,6 +255,11 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
 - 3.3 Early FINISH: submit thread exists but **deadlocks on hardware** (bisected to deko3d
   encoder creation under the drawing-thread lock; env-off, parked — see optimization_plan.md).
   `PS2_EARLY_FINISH` does not exist yet.
+  **Reproduced precisely (12-11)**: `PS2_GPU_SUBMIT_THREAD=1` + `PS2_GPU_SUBMIT_HW=1` on Tekken 5
+  hangs at the FIRST submit job (`[gpu] submit job: start` in `t5_submitthread.log`, then frozen
+  display, VU queue idle spam only). The hand-off already serializes via `post::drain()` at submit
+  entry, so the cycle is inside the wgpu_deko backend locking (finish on job thread vs create on
+  drawing thread). Unparking needs a backend lock audit / single-owner encoder ring; env-off.
 - 3.4 Core-3 audio watchdog: **done (12-10)**. Worker stamps `g_spu_last_done_ns` per tick;
   `tick()` checks staleness before the blocking `spu_sync`: >2.0 s silent (env
   `PS2_SPU_WATCHDOG_MS`, 0 disables) → logs `[spu2] core 3 watchdog: audio worker silent for
@@ -376,3 +382,15 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   Card restored (GoW2 fp_best+best `c1ae6b09…`/`920e30b0…`, T5 ph20oldsdk+gate launch).
   Next: (1) remaining ~38 suite cases on hardware (builds running); (2) Album-refusal branch test;
   (3) GSR2 double-buffer fidelity; (4) 3.3 early-FINISH revisit.
+- 2026-12-11 ~14:10 (canary #9, session close): HW suite **53 PASS / 2 DIFF of 55** (triace PASS
+  only under `PS2_VU4_EXACT=1`; efu pre-existing PC-shared DIFF). GSR2 ring hardware-verified
+  mechanically (3600 presents clean) but frames black: compute-upload passes absent in replay
+  (slot/upload source state not in trace) — capture must snapshot slot textures next iteration.
+  Album launches fatal-crash pre-main (3×, desc 0xFFE, NVK-init PC): unsupported, takeover only.
+  3.3 deadlock reproduced at first submit job (env-on). Rhodes CPU-bench blocked by navigation
+  (intro unskippable in our hands; foreign save card boots intermittently black >170 s) — M4
+  re-eval deferred; LTO/PGO stay OFF (flat on available scenes). Commits: `9b8bfc9`, `10fa1e2`,
+  `b37fc62`, `82a846e`. Card restored to gate state (GoW2 fp_best+best+backup memcard,
+  T5 ph20oldsdk+gate launch; hashes verified). Phase 1 exit gates: M1 tally gate met only in
+  exact config (54/55); M2 PASS (26.2.4 kept, soak clean); M3 partial (3.3 parked w/ repro);
+  M4 pipeline complete, gain gate unmet (kept OFF).
