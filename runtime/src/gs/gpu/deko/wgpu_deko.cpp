@@ -1182,6 +1182,7 @@ WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice d, WGPUCommandEncod
     dkCmdBufBindSamplerDescriptorSet(e->commands, d->descriptors->gpu + kImages * sizeof(DkImageDescriptor), kSamplers);
     dkCmdBufBarrier(e->commands, DkBarrier_None, DkInvalidateFlags_Descriptors);
     stage("encoder: recording can start");
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_e("create done\n");
     return e;
 }
 
@@ -1631,7 +1632,15 @@ void wgpuSurfaceConfigure(WGPUSurface s, WGPUSurfaceConfiguration const *config)
 bool wgpuSurfaceHasSwapchain(WGPUSurface s) { return s && s->swapchain.ok(); }
 
 void wgpuSurfaceGetCurrentTexture(WGPUSurface s, WGPUSurfaceTexture *texture) {
+    const auto subtrace_a = [](const char *txt) {
+        if (std::FILE *f = std::fopen("subtrace.txt", "a")) {
+            std::fprintf(f, "[acq t%llu] %s", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(pthread_self())), txt);
+            std::fclose(f);
+        }
+    };
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_a("acquire entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_a("acquire locked\n");
     texture->texture = nullptr;
     texture->status = WGPUSurfaceGetCurrentTextureStatus_Error;
     if (!s || !s->swapchain.ok()) return;
@@ -1639,6 +1648,7 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface s, WGPUSurfaceTexture *texture) {
     static std::uint32_t acquires = 0;
     if (acquires < 4) std::fprintf(stderr, "[deko] acquire #%u: waiting for a back buffer\n", acquires + 1);
     const std::shared_ptr<ps2::gs::gpu::deko::Image> image = s->swapchain.acquire();
+    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_a("acquire got\n");
     if (acquires < 4) std::fprintf(stderr, "[deko] acquire #%u: got one\n", ++acquires);
     if (!image) return;
     auto *t = new WGPUTextureImpl;

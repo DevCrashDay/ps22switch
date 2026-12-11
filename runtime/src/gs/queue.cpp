@@ -11,6 +11,9 @@
 #include <chrono>
 #include <ctime>
 
+#if defined(__SWITCH__)
+#include <switch.h>
+#endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 #include <emscripten/threading.h>
@@ -616,6 +619,16 @@ double thread_cpu_ms() {
     if (!GetThreadTimes(GetCurrentThread(), &created, &exited, &kernel, &user)) return 0.0;
     const auto ticks = [](const FILETIME &t) { return static_cast<double>((static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime); };
     return (ticks(kernel) + ticks(user)) / 1e4;
+#elif defined(__SWITCH__)
+    // clock_gettime(CLOCK_THREAD_CPUTIME_ID) fails under libnx (returns 0.0 above on hardware, verified
+    // 2026-12-11: [wait-stats] cpu line read 0.00 while the thread was plainly running). Use the kernel's
+    // per-thread tick count instead. The count runs at the 19.2 MHz counter frequency (first attempt at
+    // the 19200 Hz scheduler-tick rate read exactly 1000x high on hardware: 12859 ms/frame reported for a
+    // 26 ms frame). Hardware-verified against the frame budget in the same [wait-stats] line
+    // (cpu+waits+neither == frame ms/frame).
+    std::uint64_t ticks = 0;
+    if (R_FAILED(svcGetInfo(&ticks, InfoType_ThreadTickCount, CUR_THREAD_HANDLE, TickCountInfo_Total))) return 0.0;
+    return static_cast<double>(ticks) * (1000.0 / 19200000.0);
 #elif defined(CLOCK_THREAD_CPUTIME_ID)
     timespec time{};
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) != 0) return 0.0;

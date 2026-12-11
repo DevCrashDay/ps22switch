@@ -4926,8 +4926,10 @@ void drain() {
     if (!g_state) return;
     std::unique_lock<std::mutex> lock(g_state->mutex);
     if (!g_state->busy) return;
+    subtrace_run("drain wait\n");
     wt::Scope s(wt::kDrain);
     g_state->cv.wait(lock, [] { return !g_state->busy; });
+    subtrace_run("drain done\n");
 }
 
 // The job to fill: the last one is done, the thread exists.
@@ -4962,6 +4964,7 @@ Job &slot() {
 }
 
 void go() {
+    subtrace_run("go\n");
     std::lock_guard<std::mutex> lock(g_state->mutex);
     g_state->busy = true;
     g_state->cv.notify_all();
