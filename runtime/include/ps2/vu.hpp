@@ -487,20 +487,23 @@ PS2_VU4 u32x4 mul_flushed_rn(u32x4 a, u32x4 b, u32x4 &bad) {
     return flush(r);
 }
 
-inline bool g_vu4_exact = false;
-inline void init_exact_gate() { g_vu4_exact = std::getenv("PS2_VU4_EXACT") != nullptr; }
-inline bool vu4_exact() { return g_vu4_exact; }
+// Compile-time selection only (the pre-82a846e shape): a runtime branch here costs the Tekken 5
+// Practice gate ~3.5 fps even as a plain global load, at VU op counts of ~10^5-10^6 per frame
+// (bisected 2026-12-11: b37fc62 58.95 fps, 82a846e runtime gate 52.2, guard-free globals 55.9).
+// Exact-config autotests (vu/games-triace) build with -DPS2_VU4_EXACT instead of the environment.
 PS2_VU4 u32x4 add_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
 #if defined(__aarch64__) && !defined(PS2_VU4_EXACT)
-    if (!vu4_exact()) return add_flushed_rn(a, b, bad);
-#endif
+    return add_flushed_rn(a, b, bad);
+#else
     return add_flushed_exact(a, b, bad);
+#endif
 }
 PS2_VU4 u32x4 mul_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
 #if defined(__aarch64__) && !defined(PS2_VU4_EXACT)
-    if (!vu4_exact()) return mul_flushed_rn(a, b, bad);
-#endif
+    return mul_flushed_rn(a, b, bad);
+#else
     return mul_flushed_exact(a, b, bad);
+#endif
 }
 
 // An operand the recompiler knows to be flushed already (K: a result of the unit's own arithmetic, which never holds a denormal;
