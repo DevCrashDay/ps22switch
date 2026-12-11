@@ -143,6 +143,13 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   hw_passes/blit), posts slot id in ring arg0; drawing thread swaps slot↔globals, submits,
   bumps `g_replay_released`; feeder waits (bounded 60 s poll) for a free slot and drains at end.
   This removes the pop-race by construction. Compile + `_start` verified.
+  **Hardware-verified mechanics, fidelity still open (12-11)**: replay completes 3600 presents
+  cleanly through the ring, but frames are pure black and lists measure 6.9 ms whole / 16.7 ms
+  apart vs 25.7 ms live. Pass-composition comparison (replay vs live heavy blocks): compute
+  upload 0.00 vs 5.10 ms, draw hw_vs+hw_fs_opaque 1.28 vs 10.17 ms, and untextured vs+fs draws
+  appear only in replay — upload source data / hw-slot texture state is live runtime state the
+  trace does not carry (guest-RAM staging). Next capture iteration must snapshot slot textures
+  or upload payloads; the ring itself is sound and retained.
 - 1.3 Reference traces: **partial, FLIP integrated (12-10)**. Fixed benchmark scenes (GoW2
   cutscene + Rhodes, T5 Practice Dragon's Nest) with screenshot verification are the de-facto
   reference set; PC PPM pairs via `PS2_GPU_BENCH_SHOT` + `hwdiff.py` exist. NVIDIA FLIP:
@@ -182,10 +189,12 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   (2026-12-11: FPU 9/9, SIMD 6/6, cpu-ee 6/6, cop0 1/1, vu0_macro 2/2, dma 11/11 incl. vif-stmod
   fixed via dry-follow row sync in `vif.cpp`, gs 2/2, kernel 10/10, memory 1/1, vu 5/7;
   DIFFs = `vu/lower-efu` (also DIFF on PC, pre-existing) + `vu/games-triace` (1-ULP aarch64 VU FP
-  divergence, PC PASS). Triace root-caused (12-11): NEON VU add/mul/MAC use round-to-nearest/FMA
-  where PS2 truncates; exact f64x2-truncation NEON path implemented behind `PS2_VU_EXACT=1`
-  (default stays RN: exact versions cost Tekken 5 ~2 ms/frame per the PS2_VU4_EXACT note) —
-  hardware confirmation pending console revival. baseline CSV-equivalent + parse stats ✅; FLIP integrated
+  divergence, PC PASS). Triace root-caused + verified (12-11): the compiled VU0 bodies use the
+  VU4 flushed ops, whose aarch64 RN forms round where PS2 truncates. `PS2_VU4_EXACT=1` (runtime
+  gate added; macro-op exact path behind `PS2_VU_EXACT=1`) → triace PASS 134/134... (5 lines
+  identical) on hardware, i.e. 54/55 in exact configuration. Default stays RN: exact mode measured
+  on the T5 gate at 44.6 fps (vs 59.9) — the exact add path is too slow to default; a cheaper
+  f64x2 exact add for VU4 is future work. baseline CSV-equivalent + parse stats ✅; FLIP integrated
   (`switch_bench.py flip`, values are sanity checks only until GSR2 is frame-exact).
 
 ### Milestone 2 — patched Mesa 26.2.3 NVK SDK: kept SDK is 26.2.4; 26.3.1 vanilla rejected

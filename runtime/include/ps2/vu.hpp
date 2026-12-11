@@ -421,24 +421,25 @@ PS2_VU4 unsigned tops(u32x4 m) {
 // fp::flush: a denormal is a zero with its sign.
 PS2_VU4 u32x4 flush(u32x4 x) { return x & ((u32x4)((x & 0x7F800000u) != 0u) | 0x80000000u); }
 
-#if defined(__aarch64__) && !defined(PS2_VU4_EXACT)
+#if defined(__aarch64__)
 // The Switch: the host's own add and multiply, rounded to nearest where the PS2 cuts off (the last bit can differ). A NaN or an
 // infinity among the operands always gives one in the result, so only the result is checked. This is what the port ran before the
 // upstream merge; the exact versions below cost Tekken 5's fights about 2 ms of the emulation thread a frame (52-54 instead of
-// 60 fps, PS2_EE_SAMPLE on Practice, Dragon's Nest, 2026-12-07). PS2_VU4_EXACT builds the exact ones.
-PS2_VU4 u32x4 add_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
+// 60 fps, PS2_EE_SAMPLE on Practice, Dragon's Nest, 2026-12-07). PS2_VU4_EXACT (compile time) or the environment variable
+// of the same name (run time) selects the exact ones, which the hardware tests (vu/games-triace) need to match bit for bit.
+PS2_VU4 u32x4 add_flushed_rn(u32x4 a, u32x4 b, u32x4 &bad) {
     const u32x4 r = (u32x4)vaddq_f32((float32x4_t)a, (float32x4_t)b);
     bad |= (u32x4)((r & 0x7F800000u) == 0x7F800000u);
     return flush(r);
 }
-PS2_VU4 u32x4 mul_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
+PS2_VU4 u32x4 mul_flushed_rn(u32x4 a, u32x4 b, u32x4 &bad) {
     const u32x4 r = (u32x4)vmulq_f32((float32x4_t)a, (float32x4_t)b);
     bad |= (u32x4)((r & 0x7F800000u) == 0x7F800000u);
     return flush(r);
 }
-#else
+#endif
 // fp::add of two operands that went through flush().
-PS2_VU4 u32x4 add_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
+PS2_VU4 u32x4 add_flushed_exact(u32x4 a, u32x4 b, u32x4 &bad) {
     const u32x4 swap = (u32x4)((s32x4)(b & 0x7FFFFFFFu) > (s32x4)(a & 0x7FFFFFFFu));
     const u32x4 x = (a ^ b) & swap;
     const u32x4 big = a ^ x;
@@ -469,14 +470,27 @@ PS2_VU4 u32x4 add_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
 
 // fp::mul of two operands that went through flush(). The product of two floats is exact as a double; without its low
 // 29 bits it is a float. A result of exactly 2^-126 is marked: a product just below it rounds up to it on the way back.
-PS2_VU4 u32x4 mul_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
+PS2_VU4 u32x4 mul_flushed_exact(u32x4 a, u32x4 b, u32x4 &bad) {
     const f64x4 p = __builtin_convertvector((f32x4)a, f64x4) * __builtin_convertvector((f32x4)b, f64x4);
     const u32x4 r = (u32x4)__builtin_convertvector((f64x4)((u64x4)p & static_cast<std::uint64_t>(0xFFFFFFFFE0000000ull)), f32x4);
     const u32x4 m = r & 0x7FFFFFFFu;
     bad |= (u32x4)((s32x4)m > 0x7F7FFFFF) | (u32x4)(m == 0x00800000u);
     return flush(r);
 }
+
+inline bool vu4_exact() { static const bool on = std::getenv("PS2_VU4_EXACT") != nullptr; return on; }
+PS2_VU4 u32x4 add_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
+#if defined(__aarch64__) && !defined(PS2_VU4_EXACT)
+    if (!vu4_exact()) return add_flushed_rn(a, b, bad);
 #endif
+    return add_flushed_exact(a, b, bad);
+}
+PS2_VU4 u32x4 mul_flushed(u32x4 a, u32x4 b, u32x4 &bad) {
+#if defined(__aarch64__) && !defined(PS2_VU4_EXACT)
+    if (!vu4_exact()) return mul_flushed_rn(a, b, bad);
+#endif
+    return mul_flushed_exact(a, b, bad);
+}
 
 // An operand the recompiler knows to be flushed already (K: a result of the unit's own arithmetic, which never holds a denormal;
 // recomp::vu0_known_flushed in recomp/r5900.hpp) skips flush(). PS2_VU4_CHECK_KNOWN: a build that tests every such claim and reports one

@@ -904,6 +904,15 @@ std::vector<std::string> switch_arguments() {
 // Without a console to print to, a start that cannot go on says why on the screen until + is pressed.
 int switch_error(const char *text) {
     std::fprintf(stderr, "[switch] %s\n", text);
+    std::fflush(stderr);
+    // The framebuffer console faults in the Album applet (no display grant there: the fatal crash
+    // after an Album-mode launch, 2026-12-11). Outside an application applet the log line is the
+    // message and the program simply returns to the homebrew menu.
+    if (appletGetAppletType() != AppletType_Application) {
+        std::fprintf(stderr, "[switch] (applet mode: no screen message; see ps2run.log)\n");
+        std::fflush(stderr);
+        return 1;
+    }
     consoleInit(nullptr);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     PadState pad;
@@ -1009,7 +1018,10 @@ int main(int argc, char **argv) {
         // overrides (for tests that want the small-pool path).
         u64 total = 0;
         svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
-        const bool takeover = total >= (u64{2} << 30);
+        // TotalMemorySize is the console's whole RAM, not the applet allotment (Album launches passed
+        // this check at 3189 MiB and then died inside NVK init in the small pool): the applet type is
+        // the reliable takeover signal.
+        const bool takeover = total >= (u64{2} << 30) && appletGetAppletType() == AppletType_Application;
         std::fprintf(stderr, "[ram-guard] total memory %llu MiB (%s)\n", static_cast<unsigned long long>(total >> 20),
                      takeover ? "title takeover" : "album applet");
         const char *allow = std::getenv("PS2_ALLOW_LOW_RAM");
