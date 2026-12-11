@@ -148,9 +148,16 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   1811/1811 submits);
   (2) with a sound trace the replay renders geometry/subtitles but textures are garbled
   (solid-color blocks) and lists measure ~6.9 ms whole vs 25.7 ms live, with compute-upload
-  passes absent (0.00 vs 5.10 ms live) and untextured fallback draws appearing — upload
-  source/staging state is still not carried by the trace. Next capture iteration must snapshot
-  upload payloads/slot textures; the ring itself is sound and retained.
+  passes absent (0.00 vs 5.10 ms live) and untextured fallback draws appearing — root-caused
+  to g_cache: upload records flagged "in cache" read pixels from the g_cache ring buffer,
+  whose contents GSR2 never recorded (arena checksums matched file 1811/1811 and dispatch
+  histogram matched expected exactly, upload=2847 — commands all execute, data was zero).
+  **GSR3 (12-11)**: capture writes an initial g_cache snapshot + per-insert records tagged
+  ahead of the submit that uses them; replay applies them on the drawing thread before
+  submit. Hardware-verified: title menu renders pixel-perfect, pass timing matches live
+  (compute upload 6.2 vs 5.10 ms, hw_fs_opaque 10.79 vs 10.17, hw_load_color 3.03 = 3.03).
+  The earlier on-card trace copy was also truncated (214 KB short) causing a feeder desync
+  from record 950 — re-uploaded hash-verified (sha256 1286a066…). GSR2 files remain readable.
 - 1.3 Reference traces: **partial, FLIP integrated (12-10)**. Fixed benchmark scenes (GoW2
   cutscene + Rhodes, T5 Practice Dragon's Nest) with screenshot verification are the de-facto
   reference set; PC PPM pairs via `PS2_GPU_BENCH_SHOT` + `hwdiff.py` exist. NVIDIA FLIP:
