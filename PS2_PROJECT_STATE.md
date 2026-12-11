@@ -138,6 +138,11 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   still black, so the remaining gap is elsewhere (likely deferred host-read copies in queue
   writes racing feeder arena reuse — a `wait_idle()` feeder sync deadlocked the display, reverted).
   Fidelity remains open; mechanics (capture/replay/CSV) verified. ph16 binary preserved.
+  **N-slot ring implemented (12-11, hardware verification pending console revival)**:
+  feeder fills `g_replay_slots[write % 3]` immutable snapshots (arena/shapes/params/commands/
+  hw_passes/blit), posts slot id in ring arg0; drawing thread swaps slot↔globals, submits,
+  bumps `g_replay_released`; feeder waits (bounded 60 s poll) for a free slot and drains at end.
+  This removes the pop-race by construction. Compile + `_start` verified.
 - 1.3 Reference traces: **partial, FLIP integrated (12-10)**. Fixed benchmark scenes (GoW2
   cutscene + Rhodes, T5 Practice Dragon's Nest) with screenshot verification are the de-facto
   reference set; PC PPM pairs via `PS2_GPU_BENCH_SHOT` + `hwdiff.py` exist. NVIDIA FLIP:
@@ -177,7 +182,10 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   (2026-12-11: FPU 9/9, SIMD 6/6, cpu-ee 6/6, cop0 1/1, vu0_macro 2/2, dma 11/11 incl. vif-stmod
   fixed via dry-follow row sync in `vif.cpp`, gs 2/2, kernel 10/10, memory 1/1, vu 5/7;
   DIFFs = `vu/lower-efu` (also DIFF on PC, pre-existing) + `vu/games-triace` (1-ULP aarch64 VU FP
-  divergence, PC PASS — open); baseline CSV-equivalent + parse stats ✅; FLIP integrated
+  divergence, PC PASS). Triace root-caused (12-11): NEON VU add/mul/MAC use round-to-nearest/FMA
+  where PS2 truncates; exact f64x2-truncation NEON path implemented behind `PS2_VU_EXACT=1`
+  (default stays RN: exact versions cost Tekken 5 ~2 ms/frame per the PS2_VU4_EXACT note) —
+  hardware confirmation pending console revival. baseline CSV-equivalent + parse stats ✅; FLIP integrated
   (`switch_bench.py flip`, values are sanity checks only until GSR2 is frame-exact).
 
 ### Milestone 2 — patched Mesa 26.2.3 NVK SDK: kept SDK is 26.2.4; 26.3.1 vanilla rejected
@@ -267,6 +275,13 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   (`__gcov_dump`+`__gcov_reset` every `PS2_PGO_DUMP_S`, default 180) and dumps at exit via
   atexit. GENERATE GoW2 build links + `_start` OK (`gow2_ph24pgogen.nro` `323a69b2…`, 64.5 MB).
   Prior ad-hoc console PGO measured flat on GoW2 cutscene (25.86–25.88 vs 25.68–25.71).
+  **Stop-the-world dumps (12-11)**: mid-run dumps raced counter increments → flow-inconsistent
+  profiles (10 runtime TUs + ~15 guest units had to be filtered at USE). Dumper now pauses all
+  registered worker threads (`svcSetThreadActivity`, handles collected via the crash thread hook
+  in `ps2_pgo_start`) around dump+reset. Compile + `_start` verified; next training run should
+  yield consistent profiles for all TUs (hardware verification pending console revival).
+  `__nx_exception_stack` LTO size warning (1024 libnx vs our 16384): ltrans object carries
+  16384, functionally benign; revisit before any LTO default-on.
 - 4.4/4.5 **done (12-10)**: training run on hardware (GoW2 menu+cutscene ≥4 min, dumps every 45 s
   after fixing lazy-start: dump thread now starts eagerly in main; 184 gcda written, 166 collected
   via `pgo_collect.py`, 18 locked/corrupt on card). USE+LTO build needed the GCC mangled-layout

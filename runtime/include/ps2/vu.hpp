@@ -4,6 +4,7 @@
 #include "fpu.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -87,6 +88,44 @@ inline float32x4_t neon_clamp_out(float32x4_t x) {
 }
 inline float32x4_t neon_vf(const Reg128 &r) { return neon_clamp_in(vld1q_u32(r.w)); }
 inline float32x4_t neon_splat(std::uint32_t w) { return neon_clamp_in(vdupq_n_u32(w)); }
+// PS2 VU arithmetic truncates (fp::add/mul drop the low mantissa bits); hardware NEON add/mul round
+// to nearest and vfma keeps products unrounded, which shows up as 1-ulp differences the hardware
+// tests catch (vu/games-triace). The round-to-nearest forms stay the default: exact versions cost
+// Tekken 5's fights about 2 ms of the emulation thread a frame (PS2_VU4_EXACT note below, 2026-12-07).
+// PS2_VU_EXACT=1 computes in f64x2 instead: products of f32 operands are exact there (48-bit
+// mantissas fit) and sums lose nothing the truncation would keep for exponent differences up to 29
+// (beyond that the smaller operand vanishes in both models), then truncates like fp::from_double.
+inline bool vu_exact() { static const bool on = std::getenv("PS2_VU_EXACT") != nullptr; return on; }
+inline float32x4_t neon_trunc(float64x2_t lo, float64x2_t hi) {
+    alignas(16) double buf[4];
+    vst1q_f64(buf, lo);
+    vst1q_f64(buf + 2, hi);
+    alignas(16) std::uint32_t out[4];
+    for (int i = 0; i < 4; ++i) out[i] = fp::from_double(buf[i]);
+    return vld1q_f32(reinterpret_cast<const float32_t *>(out));
+}
+inline float64x2_t neon_lo64(float32x4_t x) { return vcvt_f64_f32(vget_low_f32(x)); }
+inline float64x2_t neon_hi64(float32x4_t x) { return vcvt_f64_f32(vget_high_f32(x)); }
+inline float32x4_t neon_add(float32x4_t a, float32x4_t b) {
+    if (!vu_exact()) return vaddq_f32(a, b);
+    return neon_trunc(vaddq_f64(neon_lo64(a), neon_lo64(b)), vaddq_f64(neon_hi64(a), neon_hi64(b)));
+}
+inline float32x4_t neon_sub(float32x4_t a, float32x4_t b) {
+    if (!vu_exact()) return vsubq_f32(a, b);
+    return neon_trunc(vsubq_f64(neon_lo64(a), neon_lo64(b)), vsubq_f64(neon_hi64(a), neon_hi64(b)));
+}
+inline float32x4_t neon_mul(float32x4_t a, float32x4_t b) {
+    if (!vu_exact()) return vmulq_f32(a, b);
+    return neon_trunc(vmulq_f64(neon_lo64(a), neon_lo64(b)), vmulq_f64(neon_hi64(a), neon_hi64(b)));
+}
+inline float32x4_t neon_madd(float32x4_t acc, float32x4_t a, float32x4_t b) {
+    if (!vu_exact()) return vfmaq_f32(acc, a, b);
+    return neon_add(acc, neon_mul(a, b));  // scalar model truncates the product first, then the sum
+}
+inline float32x4_t neon_msub(float32x4_t acc, float32x4_t a, float32x4_t b) {
+    if (!vu_exact()) return vfmsq_f32(acc, a, b);
+    return neon_sub(acc, neon_mul(a, b));
+}
 inline uint32x4_t neon_dest_mask(unsigned dest) {
     alignas(16) static constexpr std::uint32_t kMask[16][4] = {
         {0, 0, 0, 0}, {0, 0, 0, ~0u}, {0, 0, ~0u, 0}, {0, 0, ~0u, ~0u},
@@ -111,16 +150,16 @@ inline void neon_commit_acc(Vu0Regs &v, unsigned dest, float32x4_t res) {
     v.acc = out;
 }
 
-inline void add(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, vaddq_f32(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void addbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, vaddq_f32(neon_vf(v.vf[fs]), neon_splat(t))); }
-inline void sub(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, vsubq_f32(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void subbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, vsubq_f32(neon_vf(v.vf[fs]), neon_splat(t))); }
-inline void mul(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, vmulq_f32(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void mulbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, vmulq_f32(neon_vf(v.vf[fs]), neon_splat(t))); }
-inline void madd(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, vfmaq_f32(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void maddbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, vfmaq_f32(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
-inline void msub(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, vfmsq_f32(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void msubbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, vfmsq_f32(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void add(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, neon_add(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void addbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, neon_add(neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void sub(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, neon_sub(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void subbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, neon_sub(neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void mul(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, neon_mul(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void mulbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, neon_mul(neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void madd(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, neon_madd(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void maddbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, neon_madd(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void msub(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { neon_commit(v, dest, fd, neon_msub(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void msubbc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uint32_t t) { neon_commit(v, dest, fd, neon_msub(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
 inline void max(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
     if (fd) vst1q_u32(v.vf[fd].w, vbslq_u32(neon_dest_mask(dest), vreinterpretq_u32_f32(vmaxq_f32(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))), vld1q_u32(v.vf[fd].w)));
 }
@@ -134,16 +173,16 @@ inline void minibc(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, std::uin
     if (fd) vst1q_u32(v.vf[fd].w, vbslq_u32(neon_dest_mask(dest), vreinterpretq_u32_f32(vminq_f32(neon_vf(v.vf[fs]), neon_splat(t))), vld1q_u32(v.vf[fd].w)));
 }
 
-inline void adda(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, vaddq_f32(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void addabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, vaddq_f32(neon_vf(v.vf[fs]), neon_splat(t))); }
-inline void suba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, vsubq_f32(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void subabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, vsubq_f32(neon_vf(v.vf[fs]), neon_splat(t))); }
-inline void mula(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, vmulq_f32(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void mulabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, vmulq_f32(neon_vf(v.vf[fs]), neon_splat(t))); }
-inline void madda(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, vfmaq_f32(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void maddabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, vfmaq_f32(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
-inline void msuba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, vfmsq_f32(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
-inline void msubabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, vfmsq_f32(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void adda(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, neon_add(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void addabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, neon_add(neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void suba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, neon_sub(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void subabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, neon_sub(neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void mula(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, neon_mul(neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void mulabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, neon_mul(neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void madda(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, neon_madd(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void maddabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, neon_madd(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
+inline void msuba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, neon_msub(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
+inline void msubabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, neon_msub(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
 #else
 inline void add(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
     arith(v, dest, fd, [&](int i) { return fp::add(v.vf[fs].w[i], v.vf[ft].w[i]); });

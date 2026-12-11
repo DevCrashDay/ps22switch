@@ -5384,6 +5384,24 @@ struct GsCap2 {
 GsCap2 g_gscap2;
 bool g_gsreplay_skip_prepare = false;  // submit() skips finish_tiles/place_shapes (gsreplay2_run restored final state)
 std::atomic<bool> g_gsreplay_active{false};  // gsreplay2_run is feeding: present() must not flush/submit (it would take the feeder's restored state with zeroed display regs)
+
+// GSR2 replay ring: immutable feeder snapshots. The feeder fills slot[write % kReplaySlots] from the
+// trace, the drawing thread swaps the slot into the globals, submits, then bumps g_replay_released.
+// The feeder waits for a free slot, so its writes can never race the drawing thread's reads (the old
+// single-buffer hand-off waited only for the ring pop, then overwrote the arena mid-submit).
+constexpr std::uint32_t kReplaySlots = 3;
+struct ReplaySlot {
+    Arena arena;
+    Words shapes;
+    std::size_t shapes_begin = 0;
+    std::vector<std::array<std::uint32_t, kParamStride / 4>> params;
+    std::vector<Command> commands;
+    std::vector<HwPass> hw_passes;
+    std::uint32_t blit[8] = {};
+    bool blit_pending = false;
+};
+ReplaySlot g_replay_slots[kReplaySlots];
+std::atomic<std::uint32_t> g_replay_released{0};  // submits completed by the drawing thread
 }  // namespace
 
 
@@ -8975,9 +8993,23 @@ bool present(const DisplaySource &src) {
     return true;
 }
 
-// One recorded submit on the drawing thread (the only submitter): acquire a view for a present
-// record the way present() does, run submit() with the restored globals, present and release.
-void gsreplay_submit(bool present) {
+// One recorded submit on the drawing thread (the only submitter): swap the feeder's snapshot slot into
+// the globals submit() encodes from, acquire a view for a present record the way present() does, run
+// submit(), present and release, then free the slot for the feeder's next cycle through the ring.
+void gsreplay_submit(bool present, std::uint32_t slot_id) {
+    ReplaySlot &s = g_replay_slots[slot_id % kReplaySlots];
+    std::swap(g_arena.words, s.arena.words);
+    std::swap(g_arena.used, s.arena.used);
+    std::swap(g_arena.capacity, s.arena.capacity);
+    std::swap(g_shapes.words.words, s.shapes.words);
+    std::swap(g_shapes.words.used, s.shapes.used);
+    std::swap(g_shapes.words.capacity, s.shapes.capacity);
+    std::swap(g_shapes.begin, s.shapes_begin);
+    std::swap(g_param_records, s.params);
+    std::swap(g_commands, s.commands);
+    std::swap(g_hw_passes, s.hw_passes);
+    std::memcpy(post::g_blit, s.blit, sizeof s.blit);
+    post::g_blit_pending = s.blit_pending;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     WGPUTextureView view = nullptr;
     WGPUTexture surface = nullptr;
@@ -9002,6 +9034,9 @@ void gsreplay_submit(bool present) {
         wgpuTextureViewRelease(view);
         wgpuTextureRelease(surface);
     }
+    // submit() has read the slot's buffers (queue writes issued): the feeder may refill this slot.
+    g_replay_released.fetch_add(1, std::memory_order_release);
+    queue::notify(g_replay_released);
 }
 
 // gsreplay GSR2: replay submit-level records (GsCap2 above). Restores the globals submit() encodes
@@ -9034,8 +9069,18 @@ bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path)
     std::vector<double> frame_ms;
     frame_ms.reserve(frames);
     std::uint32_t presents = 0;
+    std::uint32_t write_idx = 0;
     auto last = std::chrono::steady_clock::now();
     bool first = true;
+    // Bounded wait for the drawing thread to release slot `idx`'s previous cycle (or drain at the end).
+    const auto wait_released = [&](std::uint32_t need) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+        while (g_replay_released.load(std::memory_order_acquire) < need) {
+            if (std::chrono::steady_clock::now() > deadline) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return true;
+    };
     while (presents < frames) {
         std::uint32_t hdr[7];
         if (!rd(hdr, sizeof hdr)) {
@@ -9044,34 +9089,42 @@ bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path)
         }
         const std::uint32_t arena_words = hdr[0], shapes_used = hdr[1], shapes_begin = hdr[2];
         const std::uint32_t param_count = hdr[3], command_count = hdr[4], pass_count = hdr[5], flags = hdr[6];
+        // Ring discipline: slot write_idx % kReplaySlots is free once its previous submit completed.
+        if (write_idx >= kReplaySlots && !wait_released(write_idx + 1 - kReplaySlots)) {
+            std::fprintf(stderr, "[gsreplay2] drawing thread did not release a replay slot within 60 s\n");
+            g_gsreplay_active.store(false);
+            std::fclose(f);
+            return false;
+        }
+        ReplaySlot &slot = g_replay_slots[write_idx % kReplaySlots];
         std::uint32_t blit[8];
         bool ok = rd(blit, sizeof blit);
-        if (ok && arena_words > g_arena.capacity) {
-            std::size_t next = std::max<std::size_t>(g_arena.capacity * 2, 1u << 20);
+        if (ok && arena_words > slot.arena.capacity) {
+            std::size_t next = std::max<std::size_t>(slot.arena.capacity * 2, 1u << 20);
             while (next < arena_words) next *= 2;
-            g_arena.words = std::make_unique_for_overwrite<std::uint32_t[]>(next);
-            g_arena.capacity = next;
+            slot.arena.words = std::make_unique_for_overwrite<std::uint32_t[]>(next);
+            slot.arena.capacity = next;
         }
-        g_arena.used = arena_words;
-        ok = ok && rd(g_arena.data(), arena_words * 4);
-        if (ok && shapes_used > g_shapes.words.capacity) {
-            std::size_t next = std::max<std::size_t>(g_shapes.words.capacity * 2, 1u << 20);
+        slot.arena.used = arena_words;
+        ok = ok && rd(slot.arena.data(), arena_words * 4);
+        if (ok && shapes_used > slot.shapes.capacity) {
+            std::size_t next = std::max<std::size_t>(slot.shapes.capacity * 2, 1u << 20);
             while (next < shapes_used) next *= 2;
-            g_shapes.words.words = std::make_unique_for_overwrite<std::uint32_t[]>(next);
-            g_shapes.words.capacity = next;
+            slot.shapes.words = std::make_unique_for_overwrite<std::uint32_t[]>(next);
+            slot.shapes.capacity = next;
         }
-        g_shapes.words.used = shapes_used;
-        g_shapes.begin = shapes_begin;
-        ok = ok && rd(g_shapes.words.data(), shapes_used * 4);
-        g_param_records.resize(param_count);
-        ok = ok && rd(g_param_records.data(), param_count * kParamStride);
-        g_commands.clear();
+        slot.shapes.used = shapes_used;
+        slot.shapes_begin = shapes_begin;
+        ok = ok && rd(slot.shapes.data(), shapes_used * 4);
+        slot.params.resize(param_count);
+        ok = ok && rd(slot.params.data(), param_count * kParamStride);
+        slot.commands.clear();
         for (std::uint32_t i = 0; ok && i < command_count; ++i) {
             std::uint32_t r[8];
             ok = rd(r, sizeof r);
-            if (ok) g_commands.push_back(Command{static_cast<Pipeline>(r[0]), r[1], r[2], r[3], r[4], (r[6] & 1u) != 0, r[5], (r[6] & 2u) != 0});
+            if (ok) slot.commands.push_back(Command{static_cast<Pipeline>(r[0]), r[1], r[2], r[3], r[4], (r[6] & 1u) != 0, r[5], (r[6] & 2u) != 0});
         }
-        g_hw_passes.clear();
+        slot.hw_passes.clear();
         for (std::uint32_t i = 0; ok && i < pass_count; ++i) {
             std::uint32_t r[13];
             ok = rd(r, sizeof r);
@@ -9096,28 +9149,20 @@ bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path)
                     hp.runs.push_back(HwRun{rr[0], rr[1], rr[2], rr[3], rr[4], static_cast<int>(rr[5]), static_cast<int>(rr[6]),
                                             static_cast<int>(rr[7]), static_cast<int>(rr[8])});
             }
-            g_hw_passes.push_back(std::move(hp));
+            slot.hw_passes.push_back(std::move(hp));
         }
         if (!ok) {
             std::fprintf(stderr, "[gsreplay2] truncated record after %u presents\n", presents);
             break;
         }
-        std::memcpy(post::g_blit, blit, sizeof blit);
-        post::g_blit_pending = (flags & 2u) != 0;
+        std::memcpy(slot.blit, blit, sizeof blit);
+        slot.blit_pending = (flags & 2u) != 0;
         const bool present = (flags & 1u) != 0;
         // The drawing thread is the only submitter (concurrent submit() calls wedge the device):
-        // hand it the restored state through the ring and wait until it has been consumed (popped).
-        queue::render().post(present ? queue::kGsReplayPresent : queue::kGsReplaySubmit, 0, 0, nullptr, 0);
-        const auto wait_from = std::chrono::steady_clock::now();
-        while (!queue::render().empty()) {
-            if (std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - wait_from).count() > 60) {
-                std::fprintf(stderr, "[gsreplay2] drawing thread did not consume a submit within 60 s\n");
-                g_gsreplay_active.store(false);
-                std::fclose(f);
-                return false;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        // hand it the filled slot through the ring; it swaps, submits and releases the slot, and the
+        // ring backpressure above keeps the feeder at most kReplaySlots records ahead.
+        queue::render().post(present ? queue::kGsReplayPresent : queue::kGsReplaySubmit, write_idx % kReplaySlots, 0, nullptr, 0);
+        ++write_idx;
 
         if (present) {
             const auto now = std::chrono::steady_clock::now();
@@ -9127,6 +9172,9 @@ bool gsreplay2_run(const char *path, std::uint32_t frames, const char *csv_path)
             ++presents;
         }
     }
+    // Drain: every posted submit must complete before the globals are live again.
+    if (!wait_released(write_idx))
+        std::fprintf(stderr, "[gsreplay2] warning: drawing thread did not finish replay submits within 60 s\n");
     g_gsreplay_active.store(false);
     std::fclose(f);
     if (std::FILE *c = std::fopen(csv_path, "wb")) {

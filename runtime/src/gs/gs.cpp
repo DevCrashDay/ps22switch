@@ -2406,12 +2406,12 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         }
         case queue::kGsReplaySubmit:
 #ifdef PS2_GPU
-            gpu::gsreplay_submit(false);
+            gpu::gsreplay_submit(false, h.arg0);
 #endif
             break;
         case queue::kGsReplayPresent:
 #ifdef PS2_GPU
-            gpu::gsreplay_submit(true);
+            gpu::gsreplay_submit(true, h.arg0);
 #endif
             break;
         case queue::kState: serve_state(payload); break;
