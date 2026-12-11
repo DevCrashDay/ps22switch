@@ -123,33 +123,39 @@ namespace {
 // Every worker registers its handle here (the crash thread hook runs on the entering thread), so the
 // dump can stop the world: pausing all workers makes the snapshot flow-consistent. A torn snapshot
 // (counters read mid-increment by other threads) is rejected by GCC at USE time as corrupted.
-Handle g_pgo_threads[16];
+Handle g_pgo_threads[32];
 std::atomic<int> g_pgo_thread_count{0};
 void pgo_thread_hook() {
     const int i = g_pgo_thread_count.load(std::memory_order_relaxed);
-    if (i < 16) {
+    if (i < 32) {
         g_pgo_threads[i] = threadGetCurHandle();
         g_pgo_thread_count.store(i + 1, std::memory_order_release);
     }
+}
+// Stop-the-world dump: pause every registered worker, dump, reset, resume. The atexit final dump must
+// use the same discipline: an unpaused final dump races the still-running workers and corrupts exactly
+// the multi-threaded TUs (vif/queue/gif measured 2026-12-11; the periodic STW dumps were clean).
+void pgo_dump_paused() {
+    const Handle self = threadGetCurHandle();
+    Handle paused[32];
+    int np = 0;
+    const int n = g_pgo_thread_count.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i) {
+        const Handle h = g_pgo_threads[i];
+        if (h && h != self && R_SUCCEEDED(svcSetThreadActivity(h, ThreadActivity_Paused))) paused[np++] = h;
+    }
+    __gcov_dump();
+    __gcov_reset();
+    for (int i = 0; i < np; ++i) svcSetThreadActivity(paused[i], ThreadActivity_Runnable);
 }
 void pgo_dumper(void *) {
     static const long long interval_s = [] {
         const char *v = std::getenv("PS2_PGO_DUMP_S");
         return v ? std::atoll(v) : 180LL;
     }();
-    const Handle self = threadGetCurHandle();
     for (;;) {
         svcSleepThread(interval_s * 1000000000LL);
-        Handle paused[16];
-        int np = 0;
-        const int n = g_pgo_thread_count.load(std::memory_order_acquire);
-        for (int i = 0; i < n; ++i) {
-            const Handle h = g_pgo_threads[i];
-            if (h && h != self && R_SUCCEEDED(svcSetThreadActivity(h, ThreadActivity_Paused))) paused[np++] = h;
-        }
-        __gcov_dump();
-        __gcov_reset();
-        for (int i = 0; i < np; ++i) svcSetThreadActivity(paused[i], ThreadActivity_Runnable);
+        pgo_dump_paused();
     }
 }
 bool pgo_started() {
@@ -161,7 +167,7 @@ bool pgo_started() {
             std::fprintf(stderr, "[pgo] cannot start the dump thread\n");
             return false;
         }
-        std::atexit([] { __gcov_dump(); });
+        std::atexit([] { pgo_dump_paused(); });
         return true;
     }();
     return started;
