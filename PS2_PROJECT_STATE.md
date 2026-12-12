@@ -319,6 +319,33 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,
   then stop (extra PLUS confirms modes). Long blind waits (100 s) wasted many runs.
+  Refined 12-11: exactly one PLUS during FMV (after ~22 s boot) lands on difficulty; a second
+  PLUS there confirms MEDIUM, a third confirms ARCADE — scripted drivers use PLUS@+22s, PLUS@+28s,
+  screenshot-verify difficulty, then A (MEDIUM) → mode select, DOWN×6 → PRACTICE.
+- **3.3 submit thread UNBLOCKED (12-11, `5abe1a9`)**: root cause was a stray file-scope
+  `lock_guard` on `g_lock` in `wgpu_deko.cpp` holding it from the main thread forever (normal mode
+  unaffected — all wgpu calls on that thread; job thread blocked on first lock at any priority/core/
+  mode). Removed. Verified: jobs flow (4959 subtrace lines), GoW2 cutscene lists 25.60 vs 25.75 ms,
+  emu CPU 12.65 vs 12.94. T5 gate with submit ON measured 51.5 (tree-regression confounded, see
+  below) — submit-thread gate retest owed once the tree gate is restored. Still env-off by default
+  (core-3 unavailable under 0x7 mask; job thread shares cores 0–2).
+- **Emu-thread CPU telemetry FIXED (12-11, `630aa73`)**: `[wait-stats]` CPU line read 0.00 on Switch
+  (`CLOCK_THREAD_CPUTIME_ID` fails under libnx); now `svcGetInfo(InfoType_ThreadTickCount)` at
+  19.2 MHz counter ticks (19200 Hz guess read exactly 1000× high). Verified: GoW2 cutscene plain
+  emu CPU 11.02 + waits 14.95 ≈ frame; PGO-USE 9.77 (−11%).
+- **T5 gate regression bisected (12-11)**: tree fell 59.9 → ~53 fps. Exonerated: submit thread,
+  dry VIF unpack, WAIT_STATS, exact-path inlining alone. Commit bisect: b37fc62 58.95, **82a846e
+  52.2** (VU4 runtime gate). Per-op `__cxa_guard` checks + both-path bodies in every compiled VU
+  body; guard-free globals recovered to 55.9 (`5abe1a9`), compile-time VU4 selection (`e27b39e`)
+  to **58.3/58.0** — residual ~1.7 fps vs `t5_ph20oldsdk` (59.9 re-verified same day) still open
+  (candidates: GSR3/subtrace normal-path checks; b37fc62 itself measured 58.95). Exact VU4 now
+  compile-time only (`-DPS2_VU4_EXACT`); PS2_VU4_EXACT env no longer applies.
+- **M4 STW PGO retrain (12-11/12)**: `atexit` dump now also stop-the-world (`88097ed`). Retrain
+  (184 GoW2 profiles): USE still rejects multi-threaded TUs (vif/queue/gif) + 18 guest units as
+  flow-inconsistent despite STW — pause evidently ineffective for the emu thread; filtered
+  iteratively (21 profiles) and built (`gow2_ph91pgouse`). Paired GoW2 cutscene: emu CPU
+  11.02 → 9.77 ms/frame (−11%), lists 25.76 → 25.74 (GPU-bound, no fps change). T5 PGO cycle
+  (GENERATE trained in Practice fight) in progress — CPU-bound fps test is the M4 gain gate.
 - **hbmenu navigation (verified 12-11)**: takeover opens `/switch/atmosphere/contents`; route is
   B → `/switch/`, RIGHT×8 → `ps22switch`, A, then RIGHT×1 from ★Tekken 4 → ★Tekken 5 tile
   (screenshot-verify the top label before A; tiles are scanned nros by title, folders bench/pgo/
@@ -430,3 +457,13 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   build in progress; plain build with cpu fix also building. Hypotheses: M4 gain gate needs
   cpu_active A/B (LTO/PGO/FZ) once telemetry verified; Rhodes nav still blocked (live menu
   screenshots black at +40–115 s though log shows 59.9 fps presenting — screenshot path flaky).
+- 2026-12-12 (canary #11): GSR3 committed+verified (`02b4125`/`bf8dd16`). Submit-thread deadlock
+  root-caused (stray file-scope lock_guard) + fixed (`5abe1a9`), jobs flow on hardware. Emu-CPU
+  telemetry fixed+verified (`630aa73`). T5 gate regression bisected to 82a846e VU4 runtime gate;
+  compile-time selection (`e27b39e`) recovers 52.2 → 58.3 (gate band 59.8–60.1 not yet re-attained;
+  residual hunt open, PGO may cover). M4: STW atexit fix (`88097ed`); GoW2 paired A/B plain vs
+  PGO-USE emu CPU 11.02 → 9.77 (−11%), lists flat (GPU-bound). T5 PGO GENERATE trained (303
+  profiles, fight reached); gcda pull in progress. Card currently: GoW2 ph81plain+prof/wait-stats
+  launch, T5 ph94pgogen+training launch — restore gate state at cycle end (GoW2 fp_best `c1ae6b09…` +
+  best launch `920e30b0…`, T5 ph20oldsdk `f6addaea…` + gate launch). Commits: `02b4125`, `630aa73`,
+  `5abe1a9`, `e27b39e`, `88097ed`. Zero `games/*/gen/*.cpp` edits throughout.
