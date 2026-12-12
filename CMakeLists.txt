@@ -80,6 +80,7 @@ else()
     set(PS2_API PUBLIC)
     add_library(ps2runtime STATIC
         runtime/src/memory.cpp
+        runtime/src/crt_overrides.cpp
         runtime/src/part.cpp
         runtime/src/os.cpp
         runtime/src/dispatch.cpp
@@ -202,8 +203,12 @@ if(NOT EMSCRIPTEN)
     # Rewritten EE instructions after FlushCache/iFlushCache, no game needed.
     add_executable(ps2icachetest EXCLUDE_FROM_ALL tests/ee_icache.cpp)
     target_link_libraries(ps2icachetest PRIVATE ps2runtime)
+    # Native guest-CRT overrides (crt_overrides.cpp) against guest RAM/mirrors/scratchpad: ninja ps2crttest
+    add_executable(ps2crttest EXCLUDE_FROM_ALL tests/crt_overrides.cpp)
+    target_link_libraries(ps2crttest PRIVATE ps2runtime)
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
+        target_link_libraries(ps2crttest PRIVATE synchronization)
     endif()
 endif()
 if(NOT EMSCRIPTEN)

@@ -54,6 +54,16 @@ void enter(Cpu &c);
 void call(Cpu &c, std::uint32_t target, std::uint32_t depth);
 void bad_entry(Cpu &c, std::uint32_t unit_base);
 bool preempt(Cpu &c);
+// Native guest-CRT overrides (runtime/src/crt_overrides.cpp): called from translated code instead of the guest's own
+// memcpy/memmove/memset/memcmp/strncpy/strlen when the recompiler hooks them (PS2_RECOMP_CRT=1, keyed on ELF FUNC symbol
+// names or a --crt-hooks file). Arguments and result follow the EE o32 convention (a0/a1/a2 in, v0 out); `ret` is the
+// guest return address (the instruction after the jal's delay slot), which the callee leaves in c.pc like `jr ra` does.
+void crt_memcpy(Cpu &c, std::uint32_t ret);
+void crt_memmove(Cpu &c, std::uint32_t ret);
+void crt_memset(Cpu &c, std::uint32_t ret);
+void crt_memcmp(Cpu &c, std::uint32_t ret);
+void crt_strncpy(Cpu &c, std::uint32_t ret);
+void crt_strlen(Cpu &c, std::uint32_t ret);
 void spin_ram(Cpu &c, std::uint32_t site, std::uint32_t addr);  // system.cpp: a waiting loop on memory skips whole turns
 void spin_ram_affine(Cpu &c, std::uint32_t site, std::uint32_t addr, std::uint32_t word, std::uint32_t a, std::uint32_t b);  // the same for a loop whose call moves `word` to a*word + b each turn
 

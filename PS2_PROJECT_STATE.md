@@ -419,6 +419,14 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   A/B pairs are comparable. Kept: neutral on T5, removes slow-path round trips for mirror-heavy
   titles (GoW2 film player per `memory.cpp` comment). `$sp` elision / `.rodata` folding deferred
   (need differential tests; no frame/const tracking exists).
+- M1.5 CRT overrides (2026-12-12): `runtime/src/crt_overrides.cpp` implements guest
+  memcpy/memmove/memset/memcmp/strncpy/strlen natively (host fast path when both ranges fit one
+  RAM/scratchpad block, byte-loop through ld8/st8 otherwise; EE o32 regs in, v0 + pc=ret out).
+  `recomp/codegen.cpp` hooks jal/jump targets when `PS2_RECOMP_CRT=1`, keyed on ELF FUNC symbol
+  name or a per-title `--crt-hooks` file (address -> name, validated). Both retail ELFs checked
+  are stripped (0 FUNC symbols), so retail enablement awaits Ghidra/FLIRT addresses via the
+  `functions.names.txt` sidecar — no addresses invented. `ps2crttest` PASS (mirrors, scratchpad,
+  overlap, wrap fallback); `tests/codegen_crt.py` PASS; autotests subset PASS with CRT off and on.
 
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS

@@ -626,8 +626,30 @@ private:
         return std::format("spin_ram(c, {}, {}); ", pc(a), addr);
     }
 
+    // The native CRT override for a jal/jump target, or nullptr: keyed on the hooks file first, then the ELF FUNC symbol
+    // name at the target. Only the main (non-relocatable) program: module addresses are load-time-relative except on
+    // fixed windows, and a hooks entry written for one would silently fire in the other.
+    const char *crt_fn(std::uint32_t t) const {
+        if (!crt_ || relocatable_ || !p_.is_code(t)) return nullptr;
+        static constexpr const char *kNames[] = {"memcpy", "memmove", "memset", "memcmp", "strncpy", "strlen"};
+        const auto hooked = options_.crt_hooks.find(t);
+        std::string_view name;
+        if (hooked != options_.crt_hooks.end()) name = hooked->second;
+        else if (const auto sym = image_.symbols().find(t); sym != image_.symbols().end()) {
+            name = sym->second;
+            if (name.starts_with('_')) name.remove_prefix(1);
+        }
+        for (const char *known : kNames)
+            if (name == known) return known;
+        return nullptr;
+    }
+
     std::string jump(std::uint32_t t, std::uint32_t from) {
         std::string check = t <= from ? std::format("if (c.budget < 0 && preempt(c)) {{ c.pc = {} | kUnwind; return; }} ", pc(t)) : "";
+        if (const char *fn = crt_fn(t))
+            // A tail jump to a CRT routine: run it natively, then return through the guest $ra it was handed (the
+            // routine's own `jr ra` would have done the same), so the C++ caller sees its expected return address.
+            return check + std::format("crt_{}(c, c.r[31].w[0]); return;", fn);
         if (in_unit(t) && p_.is_code(t)) {
             if (have_label(t)) return check + go_to(t);
             return check + unserved(t);
@@ -641,7 +663,9 @@ private:
 
     std::string call_to(std::uint32_t t, std::uint32_t ret) {
         std::string invoke;
-        if (p_.is_code(t) && direct_ && callees_.count(t))
+        if (const char *fn = crt_fn(t))
+            invoke = std::format("crt_{}(c, {});", fn, pc(ret));
+        else if (p_.is_code(t) && direct_ && callees_.count(t))
             invoke = std::format("if (depth < kMaxDepth) {{ {}{}(c, 0u, depth + 1u); }} else {{ c.pc = {}; return; }}", rebase(), fn_name(t), pc(t));
         else if (p_.is_code(t))
             invoke = relocatable_ ? std::format("if (depth < kMaxDepth) {{ c.base = B; {}(c, {}u, depth + 1u); }} else {{ c.pc = {}; return; }}",
@@ -1400,6 +1424,7 @@ private:
     std::size_t unserved_{};  // branch targets without a label that left through the dispatcher (see unserved())
     const bool direct_ = [] { const char *e = std::getenv("PS2_RECOMP_NO_DIRECT"); return !e || std::string_view(e) != "1"; }();
     const unsigned fn_starts_mode_ = [] { const char *e = std::getenv("PS2_RECOMP_FUNCTION_STARTS"); return e && std::string_view(e) == "1" ? 1u : e && std::string_view(e) == "2" ? 2u : 0u; }();
+    const bool crt_ = [] { const char *e = std::getenv("PS2_RECOMP_CRT"); return e && std::string_view(e) == "1"; }();
     std::set<std::uint32_t> callees_;                            // direct calls: the targets of static calls (find_callees)
     std::vector<std::uint32_t> starts_;                          // direct calls: the function starts of the unit being written, sorted
     std::vector<std::pair<std::uint32_t, std::uint32_t>> edges_;  // direct calls: the gotos of the dry run, {from, to}

@@ -34,6 +34,38 @@ using namespace recomp;
 
 namespace {
 
+// crt_hooks.txt (--crt-hooks): one "<guest address hex> <name>" per line, '#' comments. Addresses and names only.
+// Names must be routines runtime/src/crt_overrides.cpp implements; anything else is an error, not a silent skip.
+std::map<std::uint32_t, std::string> read_crt_hooks(const std::string &path) {
+    static constexpr const char *kNames[] = {"memcpy", "memmove", "memset", "memcmp", "strncpy", "strlen"};
+    std::map<std::uint32_t, std::string> hooks;
+    std::ifstream file(ps2::os::path(path));
+    if (!file) throw std::runtime_error("cannot open crt hooks file " + path);
+    std::string line;
+    std::size_t lineno = 0;
+    while (std::getline(file, line)) {
+        ++lineno;
+        if (const auto hash = line.find('#'); hash != std::string::npos) line.erase(hash);
+        std::istringstream tokens(line);
+        std::string addr_token, name, extra;
+        if (!(tokens >> addr_token)) continue;
+        const auto bad = [&] { throw std::runtime_error(path + ":" + std::to_string(lineno) + ": expected '<address hex> <memcpy|memmove|memset|memcmp|strncpy|strlen>'"); };
+        if (!(tokens >> name) || (tokens >> extra)) bad();
+        bool known = false;
+        for (const char *k : kNames) known |= name == k;
+        if (!known) bad();
+        std::uint32_t addr = 0;
+        try {
+            addr = static_cast<std::uint32_t>(std::stoul(addr_token, nullptr, 16));
+        } catch (const std::exception &) {
+            bad();
+        }
+        if (addr & 3u) bad();
+        hooks.emplace(addr, name);
+    }
+    return hooks;
+}
+
 std::size_t code_size(const Program &program) {
     std::size_t code = 0;
     for (std::uint32_t pc = program.base; pc < program.end; pc += 4) code += program.is_code(pc);
@@ -141,7 +173,7 @@ std::map<std::uint32_t, Toggle> read_toggles(const std::string &path) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--functions file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--functions file] [--crt-hooks file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
     std::fprintf(stderr, "       eerecomp --live-image <captured.bin> --base <hex> --stamp <hex> --out <dir> [--entry <hex>]... [--expect-name <base_crc>] [--dense-checks]\n");
     return 2;
 }
@@ -219,12 +251,13 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    std::string elf_path = argv[1], entries_path, functions_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir;
+    std::string elf_path = argv[1], entries_path, functions_path, crt_hooks_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir;
     bool stats = false;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--entries" && i + 1 < argc) entries_path = argv[++i];
         else if (arg == "--functions" && i + 1 < argc) functions_path = argv[++i];
+        else if (arg == "--crt-hooks" && i + 1 < argc) crt_hooks_path = argv[++i];
         else if (arg == "--stats") stats = true;
         else if (arg == "--out" && i + 1 < argc) out = argv[++i];
         else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
@@ -400,6 +433,7 @@ int main(int argc, char **argv) {
             if (!probes_path.empty())
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
             if (!toggles_path.empty()) options.toggles = read_toggles(toggles_path);
+            if (!crt_hooks_path.empty()) options.crt_hooks = read_crt_hooks(crt_hooks_path);
             generate(translations, options);
         }
     } catch (const std::exception &error) {
