@@ -209,6 +209,19 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   `PS2_VU4_EXACT` env gate was removed because its per-op branch cost the T5 gate ~6 fps
   (bisect above). Suite: 54/55 in exact-config builds, 53/55 default RN; `vu/lower-efu` remains
   the sole DIFF in both (pre-existing, also DIFF on PC).
+  **Default-config re-verification (12-12)**: rebuilt cases on the current tree in default RN
+  config — `vu/lower-efu` DIFF (26 lines, pre-existing), `vu/games-triace` DIFF (4 lines, 1-ULP),
+  `dma/vif-stmod` PASS 134/134, `cpu-ee_fpu/arithmetic` PASS 293/293. A cheaper exact VU4 was
+  assessed and rejected with measurements: the current exact add/mul already compile to tight
+  NEON (44/29 instructions, noinline symbols in the triace-exact audited ELF) — the cost is the
+  dependency chain (~8-deep guard/rest/adjust sequence), not scalarization; an f64-domain
+  rewrite saves at most ~1.7× and exact-default T5 remains ~52–57 fps < 59.8 gate band
+  (measured: 44.6 runtime-gated era; upstream note 52–54 compile-time). Default RN stands.
+  **FZ=1 suite claim (12-12)**: the four historically divergent FPU cases under
+  `PS2_THREAD_FZ=1` — arithmetic/convert/sqrt PASS verbatim; muldiv PASS modulo a mid-line
+  `[waits]` log splice (joined line identical to expected). Thread-entry FZ is semantically
+  clean on the sensitive cases; it remains env-gated off by default (no measured benefit:
+  cutscene 25.74 vs 25.69–25.72 ms) — default-on is a policy call, evidence above.
 
 ### Milestone 2 — patched Mesa 26.2.3 NVK SDK: kept SDK is 26.2.4; 26.3.1 vanilla rejected
 - Kept SDK: `tools/nvk-sdk/portlibs/switch` from `danfromtico/mesa-switch @ 0ff52079` =
