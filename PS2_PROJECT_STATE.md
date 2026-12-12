@@ -487,6 +487,20 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   no validated per-function address list exists for a retail title yet (needs Ghidra
   functions.txt); title-level Tier1 for T5 equals the global PS2_FAST_EE_FLOAT already measured
   in Phase 1 (cutscene-neutral, NaN autotests fail by design).
+- M2.6 Switch validation (2026-12-12): full 55-case HW suite rerun on the current tree via
+  `scripts/hw_suite.py` (starred-tile staging, takeover launches only): **54 PASS / 1 DIFF of 55**.
+  Sole DIFF is the known pre-existing `vu-lower-efu` (line 98 ERCPR 1-ULP a03c98eb vs a03c98ea;
+  also DIFF on PC baseline). `vu-games-triace` PASS via the exact build (`atbuild_exact.sh`),
+  i.e. 54/55 in exact configuration as in Phase 1. FLIP on T5 Practice gate frames (production vs
+  clip-live builds, same scene/difficulty script): mean 0.04865, p95 0.29588 (self-compare mean
+  0.0) — pose-jitter dominated as in Phase 1; screenshot identity verified (same stage/characters).
+  Zero VU fallbacks on the production path (M2.2 gate: VU1 interpreted 0/s, VU0 fallback counter
+  silent). CPU deltas across M2 adjacent pairs: mode2 emu -1.3%, ordering -2.3%, clip-live neutral
+  (17.75 vs 17.46), mirror neutral (20.37 vs 20.40); absolute emu medians drift with console
+  thermal state (same binary 16.8 -> 20.4 over a session), only adjacent pairs count. Card
+  restored to Phase 1 gate state (Tekken-5.nro f6addaea..., launch 2850647e..., staging folders
+  removed, hashes verified). Phase 2 as written ends at the Milestone 3 heading (phase2.md:71):
+  M3/M4 scope is undefined in the plan -- flagged to the user, not invented.
 - 2026-12-12 (canary #17, M2.6 start): re-read state (HEAD `9bb7a37`), git verified — zero
   `games/*/gen/*.cpp` edits, clean tree. M2.6 plan: recreate the HW suite batch driver
   (starred-tile staging in one reused folder for deterministic hbmenu navigation), run all 55
