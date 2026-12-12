@@ -447,6 +447,15 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   The ≥54/55 full-suite gate remains owed before M1 can be called closed; every runtime change
   in M1 is either default-off (codegen passes, CRT) or semantics-proved (mirror loads, vu stub
   is x86-only), which bounds the risk but does not discharge the gate.
+- M2.1 VU recipes (2026-12-12): `scripts/export_vu_recipes.py` emits `vu0.txt`/`vu1.txt`
+  (`<key> <entryPC> <sha256> <size> <source>`, sorted, clean-room) from the recordings the
+  runtime writes during explore (`PS2_VU_RECORD`/`PS2_VU0_RECORD` in `vu_micro.cpp`:
+  `<key16>_<entry4>.bin`, 16 KiB VU1 / 4 KiB VU0 snapshots), wired into `scripts/port.sh` step
+  [5/6] after vurecomp. Synthetic test `tests/vu_recipes.py` PASS (hashes match hashlib, planted
+  microcode word absent from output, --verify accepts origin and rejects tampering, malformed
+  names/sizes skipped). Real cohorts exported: Tekken-5 vu1 117 + vu0 4, GodOfWar2 vu1 137 + vu0 0;
+  --verify clean on Tekken-5 (117/117). `games/` is gitignored, so recipes are local artifacts
+  like `entries.txt`. Consumption (vurecomp verifying hashes while compiling) is M2.2 scope.
 - 2026-12-12 (canary #16): git verified — zero `games/*/gen/*.cpp` edits; commits this session
   `18d4458` (M1.2/M1.3 + vu stub), `ce41387` (M1.1), `ba141bc` (M1.4 mirrors), `a9815c0` (M1.5
   CRT), `526297e` (M1.6 ordering). Card restored to Phase 1 gate state (hashes verified).

@@ -292,6 +292,12 @@ else
   rm -f "$generated"/vu1_*.cpp
   echo "none recorded, the native runner interprets them and the page compiles them on the fly"
 fi
+# Clean-room VU recording recipes (Phase 2 M2.1): key/entry/hash/size/source per recorded program, vu{0,1}.txt next to the recordings.
+for vu in 1 0; do
+  if [ -d "$game/vu$vu" ]; then
+    "${py[@]}" -I "$here/export_vu_recipes.py" "$game/vu$vu" "$game/vu$vu.txt" --unit $vu --source "$name" || true
+  fi
+done
 
 echo "== [6/6] builds"
 build_native
