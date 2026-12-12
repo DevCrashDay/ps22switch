@@ -1,6 +1,10 @@
 #include "vurecomp_gen.hpp"
+#include "sha256.hpp"
 
 #include "ps2/os.hpp"
+
+#include <map>
+#include <sstream>
 
 #include <algorithm>
 #include <cstdint>
@@ -35,12 +39,47 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
-    if ((argc != 3 && argc != 5) || (argc == 5 && std::string(argv[3]) != "--vu0-dir") ||
-        (argc == 3 && std::string(argv[1]) == "-")) {
-        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <recorded VU0 dir>]\n");
+    std::string vu1_dir, vu0_dir, recipes1, recipes0;
+    std::vector<std::string> positional;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--vu0-dir" && i + 1 < argc) vu0_dir = argv[++i];
+        else if (arg == "--recipes" && i + 1 < argc) recipes1 = argv[++i];
+        else if (arg == "--recipes0" && i + 1 < argc) recipes0 = argv[++i];
+        else if (!arg.starts_with("--")) positional.push_back(arg);
+        else {
+            std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <dir>] [--recipes <vu1.txt>] [--recipes0 <vu0.txt>]\n");
+            return 1;
+        }
+    }
+    if (positional.size() != 2 || (positional[0] == "-" && positional.size() != 2)) {
+        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <dir>] [--recipes <vu1.txt>] [--recipes0 <vu0.txt>]\n");
         return 1;
     }
-    const fs::path out_dir = ps2::os::path(argv[2]);
+    const fs::path out_dir = ps2::os::path(positional[1]);
+    // Clean-room recipe verification (Phase 2 M2.1/M2.6): <key16> <entry8> <sha256> <size8> <source> per line.
+    const auto read_recipes = [](const std::string &path) {
+        std::map<std::pair<std::uint64_t, std::uint32_t>, std::string> want;
+        std::ifstream file(ps2::os::path(path));
+        if (!file) throw std::runtime_error("cannot open recipes file " + path);
+        std::string line;
+        while (std::getline(file, line)) {
+            if (const auto hash = line.find('#'); hash != std::string::npos) line.erase(hash);
+            std::istringstream tokens(line);
+            std::string key_s, entry_s, sha, size_s;
+            if (!(tokens >> key_s)) continue;
+            if (!(tokens >> entry_s >> sha >> size_s))
+                throw std::runtime_error(path + ": recipe lines are '<key> <entry> <sha256> <size> <source>'");
+            const auto key = std::stoull(key_s, nullptr, 16);
+            const auto entry = static_cast<std::uint32_t>(std::stoul(entry_s, nullptr, 16));
+            want.emplace(std::make_pair(key, entry), sha);
+        }
+        return want;
+    };
+    const std::map<std::pair<std::uint64_t, std::uint32_t>, std::string> want1 =
+        recipes1.empty() ? std::map<std::pair<std::uint64_t, std::uint32_t>, std::string>{} : read_recipes(recipes1);
+    const std::map<std::pair<std::uint64_t, std::uint32_t>, std::string> want0 =
+        recipes0.empty() ? std::map<std::pair<std::uint64_t, std::uint32_t>, std::string>{} : read_recipes(recipes0);
     std::vector<ps2::vurecomp::Input> inputs;
     // VU1: the key does not hold the address of the code, so a folder of recordings holds one program many times over (Killzone: a piece of
     // code at hundreds of addresses, each its own file; 282,078 files of 16 KiB in one report). One copy of each program is kept while the
@@ -74,6 +113,18 @@ int main(int argc, char **argv) {
                 std::fprintf(stderr, "VU%d recording must contain %u bytes: %s\n", unit, bytes, ps2::os::utf8(e.path()).c_str());
                 continue;
             }
+            const auto &want = unit == 0 ? want0 : want1;
+            if (!want.empty()) {
+                const auto it = want.find({key, entry});
+                if (it == want.end()) {
+                    std::fprintf(stderr, "VU%d recording not in recipe, skipped: %s\n", unit, ps2::os::utf8(e.path()).c_str());
+                    continue;
+                }
+                if (recomp::sha256::hex(in.code.data(), bytes) != it->second) {
+                    std::fprintf(stderr, "VU%d recording hash mismatch vs recipe, skipped: %s\n", unit, ps2::os::utf8(e.path()).c_str());
+                    continue;
+                }
+            }
             if (unit == 1)
                 if (const std::uint64_t k = ps2::vurecomp::input_key(in)) {
                     const auto [at, fresh] = copy_of.emplace(k, inputs.size());
@@ -85,8 +136,8 @@ int main(int argc, char **argv) {
         }
         return true;
     };
-    if (std::string(argv[1]) != "-" && !load(ps2::os::path(argv[1]), 1)) return 1;
-    if (argc == 5 && !load(ps2::os::path(argv[4]), 0)) return 1;
+    if (positional[0] != "-" && !load(ps2::os::path(positional[0]), 1)) return 1;
+    if (!vu0_dir.empty() && !load(ps2::os::path(vu0_dir), 0)) return 1;
     const ps2::vurecomp::Result result = ps2::vurecomp::generate_files(std::move(inputs), out_dir, 0);
     std::printf("%zu VU programs, %zu of them jump targets%s\n", result.programs, result.jump_targets, result.skipped ? ", the rest left to the interpreter" : "");
     return 0;

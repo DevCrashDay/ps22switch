@@ -3,6 +3,7 @@
 
 Subcommands:
   start-check <elf>...        _start ABI gate: aarch64-none-elf-nm must show _start at 0. Exit 1 on any failure.
+  gen-check <dir>...          production-complete generated-dir gate (EE units + compiled VU files present)
   parse <log>... [--last N]   [waits] telemetry from a ps2run.log: fps min/avg/median/p95/p99, frame-ms
                               median/p95/p99, window-thread rendering ms. --last N keeps only the last N samples.
   push <local> <remote-dir>   FTP upload to the Switch (port 5000), then SHA-256 verify over the MCP channel
@@ -38,6 +39,19 @@ def find_nm() -> str:
         if c and (Path(c).is_file() or shutil.which(c)):
             return c
     sys.exit("start-check: aarch64-none-elf-nm not found (set AARCH64_NM)")
+
+
+def gen_check(gen_dir: Path) -> bool:
+    """Production-complete generated-dir gate (Phase 2 M2.6 ABBA protocol): an A/B build whose generated
+    folder lacks the compiled VU0/VU1 units silently falls back to JIT/interpreter paths and invalidates
+    the comparison (this bit the M1 A/B builds). Requires EE units plus vu1_*.cpp bodies and vu1_table.cpp."""
+    units = sorted(gen_dir.glob("*unit_*.cpp"))
+    vu = sorted(gen_dir.glob("vu1_*.cpp"))
+    table = gen_dir / "vu1_table.cpp"
+    ok = bool(units) and bool(vu) and table.exists() and table.stat().st_size > 0
+    print(f"{'OK  ' if ok else 'FAIL'} {gen_dir}: {len(units)} EE units, {len(vu)} VU files, "
+          f"vu1_table.cpp {'present' if table.exists() else 'MISSING'}")
+    return ok
 
 
 def start_check(elf: Path) -> bool:
@@ -172,6 +186,7 @@ def main():
     p = argparse.ArgumentParser(description="ps22switch Switch bench helper (sys-autopilot)")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("start-check"); s.add_argument("elfs", nargs="+")
+    s = sub.add_parser("gen-check"); s.add_argument("dirs", nargs="+")
     s = sub.add_parser("parse"); s.add_argument("logs", nargs="+"); s.add_argument("--last", type=int, default=0)
     s = sub.add_parser("push"); s.add_argument("local"); s.add_argument("remote_dir"); s.add_argument("--name", default=""); s.add_argument("--no-verify", action="store_true")
     s = sub.add_parser("pull"); s.add_argument("remote"); s.add_argument("local")
@@ -181,6 +196,8 @@ def main():
     ok = True
     if a.cmd == "start-check":
         ok = all(start_check(Path(e)) for e in a.elfs)
+    elif a.cmd == "gen-check":
+        ok = all(gen_check(Path(d)) for d in a.dirs)
     elif a.cmd == "parse":
         ok = all(parse_log(Path(f), a.last) for f in a.logs)
     elif a.cmd == "push":

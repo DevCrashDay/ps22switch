@@ -83,4 +83,37 @@ with tempfile.TemporaryDirectory(prefix="ps2-vurecipes-test-") as temp:
                            capture_output=True, text=True)
         assert r.returncode == 1 and "mismatch" in r.stderr, (r.returncode, r.stdout, r.stderr)
 
+# vurecomp --recipes verification (Phase 2 M2.6): a tampered recording is skipped, a verified one compiles.
+import shutil as _sh
+vurecomp = root / "build/tools/vurecomp.exe"
+if not vurecomp.exists():
+    vurecomp = root / "build/tools/vurecomp"
+if vurecomp.exists():
+    with tempfile.TemporaryDirectory(prefix="ps2-vurecipes-verify-") as temp:
+        work = Path(temp)
+        rec = work / "vu1"
+        rec.mkdir()
+        good = bytearray()
+        for _ in range(16384 // 8):
+            good += bytes.fromhex("3c030080") + bytes.fromhex("ff020000")  # NOP pair (lo, hi little-endian)
+        good[4:8] = bytes.fromhex("ff020040")  # E bit on the first pair's upper word: program ends at once
+        good = bytes(good)
+        (rec / "abcdef0123456789_0000.bin").write_bytes(good)
+        recipe = work / "vu1.txt"
+        recipe.write_text(
+            "# vu1.txt -- clean-room VU1 recording recipes (Phase 2 M2.1)\n"
+            f"abcdef0123456789 00000000 {hashlib.sha256(good).hexdigest()} 00004000 synthetic-game\n")
+        out = work / "gen"
+        r = subprocess.run([str(vurecomp), str(rec), str(out), "--recipes", str(recipe)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert "1 VU programs" in r.stdout, r.stdout
+        # tamper one byte: verification must skip the recording
+        bad = bytearray(good)
+        bad[100] ^= 0xFF
+        (rec / "abcdef0123456789_0000.bin").write_bytes(bytes(bad))
+        r = subprocess.run([str(vurecomp), str(rec), str(out), "--recipes", str(recipe)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+        assert "hash mismatch" in r.stderr and "0 VU programs" in r.stdout, (r.stdout, r.stderr)
+    print("vurecomp recipe verification passed")
+
 print("VU recipes regression passed")
