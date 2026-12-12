@@ -114,6 +114,16 @@ private:
     // a function starting at its target (find_starts). Other entries (return addresses, jump targets of other units, the runner's
     // dispatch) still go through the unit function, which passes them on to the function holding them; that function's own
     // `switch (entry)` sits behind a test that a direct call (entry 0) does not take.
+    //
+    // PS2_RECOMP_FUNCTION_STARTS additionally makes addresses the analysis proved function starts (Program::functions: the ELF
+    // entry point, FUNC symbols, curated entries.txt tokens and static call targets) C++ function starts, so a tail jump or a
+    // fallthrough to such an address is a direct call too, not only a jal. Function starts are seeded through the same callees_ set
+    // find_starts already cuts at, and the jal scan above stays the fallback slicer for code analysis never proved a function; the
+    // weak/guessed entries (Program::weak) are deliberately not promoted. Two modes, both off by default (output is then identical
+    // to before), and a mode is only kept once it wins an A/B on Switch hardware (CLAUDE.md guardrail 9):
+    //   =1 every proved function start (measured on Tekken 5: +14k C++ functions, AArch64 .text +9% on the largest units);
+    //   =2 only proved functions that a static jump (j) targets: captures the cross-unit direct tail calls (the unit dispatch a
+    //      jump otherwise pays) without cutting fallthroughs and unreferenced symbols into functions.
     void find_callees() {
         for (std::uint32_t a = p_.base; a < p_.end; a += 4) {
             if (!p_.is_code(a) || dynamic_jump(a)) continue;
@@ -122,6 +132,26 @@ private:
             const std::uint32_t t = i.branch_target_of();
             if (p_.is_code(t) && ids_[layout_.unit_of(t)].count(t)) callees_.insert(t);
         }
+        if (fn_starts_mode_ == 1) {
+            for (const std::uint32_t a : p_.functions)
+                if (p_.is_code(a) && ids_[layout_.unit_of(a)].count(a)) callees_.insert(a);
+        } else if (fn_starts_mode_ == 2) {
+            for (const std::uint32_t a : jump_target_functions())
+                if (ids_[layout_.unit_of(a)].count(a)) callees_.insert(a);
+        }
+    }
+
+    // Proved function starts that a static jump (j, not jal) targets anywhere in this image.
+    std::set<std::uint32_t> jump_target_functions() const {
+        std::set<std::uint32_t> targets;
+        for (std::uint32_t a = p_.base; a < p_.end; a += 4) {
+            if (!p_.is_code(a) || dynamic_jump(a)) continue;
+            const Insn i = at(a);
+            if (flow(i.op) != Flow::Jump) continue;
+            const std::uint32_t t = i.branch_target_of();
+            if (p_.functions.count(t) && p_.is_code(t)) targets.insert(t);
+        }
+        return targets;
     }
 
     std::uint32_t start_of(std::uint32_t a) const { return *(std::upper_bound(starts_.begin(), starts_.end(), a) - 1); }
@@ -186,6 +216,14 @@ private:
     }
 
     void add_required_entries() {
+        // Function starts need an entry id even when no branch, jump or fallthrough of this image names them (a FUNC symbol
+        // nothing calls): the unit wrapper and indirect entries (jr/jalr, dispatch) still route through ids.
+        if (fn_starts_mode_ == 1) {
+            for (const std::uint32_t a : p_.functions)
+                if (p_.is_code(a)) p_.entries.insert(a);
+        } else if (fn_starts_mode_ == 2) {
+            for (const std::uint32_t a : jump_target_functions()) p_.entries.insert(a);
+        }
         for (std::uint32_t a = p_.base; a < p_.end; a += 4) {
             if (!p_.is_code(a)) continue;
             const Insn i = at(a);
@@ -1361,6 +1399,7 @@ private:
     const bool countdown_off_ = [] { const char *e = std::getenv("PS2_EE_COUNTDOWN"); return e && std::string_view(e) == "0"; }();
     std::size_t unserved_{};  // branch targets without a label that left through the dispatcher (see unserved())
     const bool direct_ = [] { const char *e = std::getenv("PS2_RECOMP_NO_DIRECT"); return !e || std::string_view(e) != "1"; }();
+    const unsigned fn_starts_mode_ = [] { const char *e = std::getenv("PS2_RECOMP_FUNCTION_STARTS"); return e && std::string_view(e) == "1" ? 1u : e && std::string_view(e) == "2" ? 2u : 0u; }();
     std::set<std::uint32_t> callees_;                            // direct calls: the targets of static calls (find_callees)
     std::vector<std::uint32_t> starts_;                          // direct calls: the function starts of the unit being written, sorted
     std::vector<std::pair<std::uint32_t, std::uint32_t>> edges_;  // direct calls: the gotos of the dry run, {from, to}

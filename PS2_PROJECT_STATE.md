@@ -375,6 +375,32 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   mangled → filter flow-inconsistent → USE). Plain-tree band recovery is future work, not a
   Phase-1 blocker.
 
+## Phase 2 — M1.2/M1.3 function-boundary starts: measured, opt-in
+
+Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing — do not invent).
+- `PS2_RECOMP_FUNCTION_STARTS` in `recomp/codegen.cpp` seeds `callees_` (hence `starts_`) from
+  `Program::functions`. Mode 1 = every proved function; mode 2 = proved functions targeted by a
+  static `j` only. Default OFF (output identical: production `generated/Tekken-5` reproduced
+  240/241 units + identical `units.hpp` with the env unset). Indirect `jr/jalr` unchanged.
+- Tekken 5 host A/B (direct eerecomp): OFF f_defs 7,114; mode1 21,446 (+14,332, AArch64 `.text`
+  +9.2% on the 10 largest units — **rejected**); mode2 7,654 (+540), musttail +878, `.text` +0.1%,
+  compile time flat.
+- Switch A/B back-to-back (T5 Practice Dragon's Nest, Raven/Raven, MEDIUM, clocks 1785/921.6/1600,
+  `PS2_WAIT_STATS=1`, `_start==0` both): OFF (`b093b55b…`) emu CPU med 16.80 ms/frame (p95 17.09),
+  fps med 59.9; mode2 (`7b8f8015…`, +49 KiB nro) emu CPU med 16.57 (p95 16.80), fps med 59.9.
+  ~1.3% emu-CPU win at +0.1% `.text` — kept opt-in; default-on decision deferred until M1.6
+  ordering changes `.text` layout anyway. Screenshots: same stage/chars both runs.
+- Gate-log note: the gate binary re-ran a fight at 47.9 fps when difficulty was confirmed ARCADE
+  (dummy activity saturates rendering 995 ms/s) vs 59.9 at MEDIUM — difficulty must be MEDIUM for
+  gate comparability. Plain-tree OFF build now gates 59.9 (Phase 1 plain residual not reproduced
+  in this scene/session).
+- `tests/codegen_fn_starts.py` covers both modes; fallthrough/tailcall/labels regressions pass
+  (labels keeps one pre-existing module `B` failure, identical OFF/ON/clean-tree).
+- Pre-existing tree bug fixed en route: PC autotests were broken at HEAD since `5abe1a9`
+  (`init_exact_gates` aarch64-only called from `main.cpp`); no-op stub in the scalar branch of
+  `runtime/include/ps2/vu.hpp`. Subset 3/3 PASS OFF and ON after the fix.
+- Card restored to Phase 1 gate state after A/B (Tekken-5.nro `f6addaea…`, launch `2850647e…`).
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,
@@ -538,3 +564,32 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   efu pre-existing PC-shared DIFF), Album pre-main fatal (unsupported, takeover only), plain-tree
   T5 gate 58.3 vs 59.8 band (PGO-USE config gates 59.9), Rhodes CPU-bench nav still blocked.
   Commits: `bac2c5c`, + this entry. Zero `games/*/gen/*.cpp` edits.
+- 2026-12-12 (canary #13, Phase 2 start): re-read `PS2_PROJECT_STATE.md` (Phase 1 closeout at
+  `d621245`, clean tree), `docs/feasibility.md`, `docs/ee-codegen.md`, `phase1-review-handoff.md`,
+  `D:\ps2\phase2.md` (ends at M3 heading line 71 — M3/M4 bodies missing). Git verified ZERO
+  `games/*/gen/*.cpp` edits. Hypothesis: M1.1/M1.2 are the gate; existing `recomp/analysis.cpp`
+  already recovers function entries (`Program::functions`) but `codegen.cpp` emits 16 KiB units
+  (`unit_bits=14`) with dispatch-switch calls. Next 1–3 actions: (1) inventory Ghidra availability,
+  crt overrides, linker-order script, pin/local-register state; (2) pick first bounded verifiable
+  M1 increment; (3) host-test before any Switch push.
+- 2026-12-12 (canary #14, Phase 2 M1.2 draft): git verified — zero `games/*/gen/*.cpp` edits;
+  tree diff = `recomp/codegen.cpp` (env-gated `PS2_RECOMP_FUNCTION_STARTS=1` seeding `callees_`/
+  `starts_` from `Program::functions` + function ids in `add_required_entries`, default OFF),
+  `tests/codegen_fn_starts.py` (new, PASS), this log. Inventory correction: direct per-function
+  emission already exists (jal-target cuts); `Program::functions` was never consulted by codegen.
+  Host gates: fn_starts PASS both modes; `codegen_fallthrough`/`analysis_tailcall` PASS;
+  `codegen_labels` fails only on a PRE-EXISTING module `B` undeclared (identical OFF/ON and on
+  clean tree via stash A/B). PC autotests found broken at HEAD since `5abe1a9`: `host/main.cpp:736`
+  calls `ps2::vu::init_exact_gates()` but it exists only in the aarch64 branch of `vu.hpp` —
+  fixed with a no-op stub in the scalar branch (blast radius: `generated.hpp` includers rebuilt).
+  Next: autotest subset OFF vs ON, then T5 host recompile size/compile-time A/B.
+- 2026-12-12 (canary #15, M1.2 verification): git verified — zero `games/*/gen/*.cpp` edits.
+  PC autotests subset 3/3 PASS both OFF and ON after the `vu.hpp` stub. T5 host A/B (direct
+  eerecomp, production `generated/Tekken-5` reproduced 240/241 units + identical `units.hpp`):
+  mode=1 full seeding f_defs 7,114→21,446, AArch64 `.text` +9.2% on 10 largest units — REJECTED
+  on host evidence. mode=2 (proved functions targeted by static `j` only): f_defs 7,654 (+540),
+  musttail +878, `.text` +0.1%, nro +49 KiB — candidate for Switch A/B. Cold-start mystery logged:
+  gate binary `f6addaea` re-ran at 47.9 fps in my hands (rendering 995 ms/s vs 541 in the Dec gate
+  log; same binary/clocks) — A/B is back-to-back OFF vs mode2 with `PS2_WAIT_STATS=1` emu-CPU
+  metric. Switch builds done: OFF `b093b55b…`, mode2 built, both `_start==0`. Next: OFF gate,
+  mode2 gate, restore card (gate nro `f6addaea…` + launch.txt backed up in temp).

@@ -190,6 +190,7 @@ inline void maddabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { n
 inline void msuba(Vu0Regs &v, unsigned dest, unsigned fs, unsigned ft) { neon_commit_acc(v, dest, neon_msub(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_vf(v.vf[ft]))); }
 inline void msubabc(Vu0Regs &v, unsigned dest, unsigned fs, std::uint32_t t) { neon_commit_acc(v, dest, neon_msub(neon_vf(v.acc), neon_vf(v.vf[fs]), neon_splat(t))); }
 #else
+inline void init_exact_gates() {}  // the exact gates above are aarch64-NEON only; the scalar path has no per-op gate to cache (host/main.cpp calls this unconditionally)
 inline void add(Vu0Regs &v, unsigned dest, unsigned fd, unsigned fs, unsigned ft) {
     arith(v, dest, fd, [&](int i) { return fp::add(v.vf[fs].w[i], v.vf[ft].w[i]); });
 }
