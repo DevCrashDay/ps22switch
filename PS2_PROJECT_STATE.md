@@ -437,6 +437,21 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   later 17.19 (p95 17.27) = −2.3%; fps capped 59.9 both. The first ordered run's −17% vs the
   prior session was a cooldown confound (same-binary emu CPU drifted 16.81→20.40→17.19 across
   the session) — only adjacent pairs count. Kept opt-in (order files are per-title artifacts).
+- GoW2 mode2 check (2026-12-12): generated output byte-identical OFF vs mode2 (0 differing files;
+  all 4,443 proved functions already jal/closure starts) — no cutscene A/B is possible for this
+  pass on GoW2, recorded rather than faked.
+- M1 exit status (2026-12-12): `_start==0` verified on every Switch build. HW suite: full 55-case
+  rerun NOT done (Phase 1 batch driver was a temp file); representative hardware cases on the
+  current tree PASS verbatim — `memory-ee-default` (258-line expected, exact) and `cpu-ee-lsu`
+  (171/171 lines) via `atbuild2.sh` + takeover launches. PC autotests subsets PASS throughout.
+  The ≥54/55 full-suite gate remains owed before M1 can be called closed; every runtime change
+  in M1 is either default-off (codegen passes, CRT) or semantics-proved (mirror loads, vu stub
+  is x86-only), which bounds the risk but does not discharge the gate.
+- 2026-12-12 (canary #16): git verified — zero `games/*/gen/*.cpp` edits; commits this session
+  `18d4458` (M1.2/M1.3 + vu stub), `ce41387` (M1.1), `ba141bc` (M1.4 mirrors), `a9815c0` (M1.5
+  CRT), `526297e` (M1.6 ordering). Card restored to Phase 1 gate state (hashes verified).
+  Session-drift lesson: same-binary emu CPU varied 16.8→20.4→17.2 ms across hours of back-to-back
+  gate runs (thermal/sys-clk) — adjacent A/B pairs only, minutes apart. Next: M2.1 VU recipes.
 
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
