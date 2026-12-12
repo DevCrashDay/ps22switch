@@ -131,15 +131,17 @@ inline std::uint32_t min(std::uint32_t a, std::uint32_t b) {
     return (x < 0 && y < 0) ? (x > y ? a : b) : (x < y ? a : b);
 }
 
-// The vector units' MAX and MINI keep the key() order for the zeros: emulators disagree on their -0 behaviour and no hardware test
-// covers it, and the games that already run were brought up with this (-0 and +0 are equal, the first operand wins).
+// The vector units' MAX and MINI order by sign and magnitude, with -0 just below +0 (and above -denormal):
+// the key is -magnitude-1 for negatives, so -0 maps to -1, between the negative denormals and +0. (This was
+// -magnitude before, mapping -0 to 0 like +0 with first-operand-wins; the M2.4 differential gate caught
+// compiled MIN(+0,-0) returning +0 where the interpreter's scalar min returns -0.)
 // Denormals are NOT flushed in this order: they compare by their bits like any other number and come out as they went in. Tekken 5
 // builds its GIF tags with `MAXi vf1, vf00, I` after a LOI of a small integer (3, 14: denormals as floats), and a flush to zero
 // there made every tag empty (a fight drawn as colour noise). Order of the result, not of the arithmetic: ADD, MUL and the like
 // still flush their inputs.
 inline std::int32_t order_key(std::uint32_t x) {
     const auto magnitude = static_cast<std::int32_t>(x & kAbs);
-    return (x & kSign) ? -magnitude : magnitude;
+    return (x & kSign) ? -magnitude - 1 : magnitude;
 }
 inline std::uint32_t vu_max(std::uint32_t a, std::uint32_t b) { return order_key(a) >= order_key(b) ? a : b; }
 inline std::uint32_t vu_min(std::uint32_t a, std::uint32_t b) { return order_key(a) <= order_key(b) ? a : b; }

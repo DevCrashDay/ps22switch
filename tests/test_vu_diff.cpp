@@ -286,12 +286,10 @@ std::uint64_t state_hash(const Vu0Regs &r, const std::uint8_t *mem) {
 // bit for bit. Overflow producers (0x7F7FFFFF class) and NaN payloads are excluded on purpose: there RN vs exact
 // legitimately diverge (the known triace 1-ULP class) and a differential gate would be red by design, not by bug.
 // Denormal-min (0x00000001) is safe: both paths flush it to zero.
-// NOTE: -0.0 is deliberately absent: MIN/MAX of opposite-signed zeros selects differently in the interpreter
-// (scalar, returns the second operand) and in compiled NEON minnum -- a real divergence found by this gate
-// (arith vector 1747: MIN lane interp -0.0 vs compiled +0.0). Which matches hardware is unprobed; excluded
-// here and recorded in PS2_PROJECT_STATE.md rather than hidden.
+// Signed zeros are in the pool: scalar fp::min/vu_min and the vector vkey order now both use sign-magnitude
+// (key(-0) = -1, below +0 and above -denormal), the ordering the M2.4 gate caught compiled code missing.
 constexpr std::uint32_t kPool[] = {
-    0u,                       // +0 only (see the signed-zero note above)
+    0u, 0x80000000u,          // +0, -0
     0x3F800000u, 0xBF800000u, // +-1
     0x40000000u, 0xC0000000u, // +-2
     0x40400000u, 0xC0400000u, // +-3
@@ -305,7 +303,7 @@ constexpr std::uint32_t kPool[] = {
     0x447A0000u, 0xC47A0000u, // +-1000
     0x45000000u, 0xC5000000u, // +-2048 (kept small: sums with tiny lanes stay exact in 24 bits)
     0x35800000u, 0xB5800000u, // +-2^-20-ish dyadic small
-    0x00000001u,              // denormal min (flushes to zero both paths; negative denormal excluded with -0)
+    0x00000001u, 0x80000001u, // denormal min (flushes to zero both paths)
     0x00800000u, 0x80800000u, // smallest normal
 };
 

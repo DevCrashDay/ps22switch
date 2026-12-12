@@ -845,7 +845,7 @@ PS2_VU_INLINE v4u vsub(v4u a, v4u b) { return vsubn(vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmul(v4u a, v4u b) { return vmuln(vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmadd(v4u acc, v4u a, v4u b) { return vmaddn(vfix(acc), vfix(a), vfix(b)); }
 PS2_VU_INLINE v4u vmsub(v4u acc, v4u a, v4u b) { return vmsubn(vfix(acc), vfix(a), vfix(b)); }
-// The order of MAX and MINI (fp::order_key): sign and magnitude, -0 equal to +0, denormals not flushed (they must come out as they went in).
+// The order of MAX and MINI (fp::order_key): sign and magnitude, -0 just below +0, denormals not flushed (they must come out as they went in).
 #if defined(__aarch64__)
 PS2_VU_INLINE float32x4_t xclamp_in(v4u x) {
     const uint32x4_t low = vminq_u32((uint32x4_t)x, vdupq_n_u32(0xFF7FFFFFu));
@@ -867,7 +867,9 @@ PS2_VU_INLINE v4u xsub(v4u a, v4u b) { return v4u{fp::sub(a[0], b[0]), fp::sub(a
 PS2_VU_INLINE v4i vkey(v4u x) {
     const v4i m = (v4i)(x & 0x7FFFFFFFu);
     const v4i negative = (v4i)((x & 0x80000000u) != 0u);
-    return (m & ~negative) | (-m & negative);
+    // sign-magnitude order as fp::order_key: negatives are -magnitude-1, so -0 (-1) sits above the negative
+    // denormals and below +0; the (m & ~negative) positive half is unchanged.
+    return (m & ~negative) | (((-m) - (v4i){1, 1, 1, 1}) & negative);
 }
 PS2_VU_INLINE v4u vmax(v4u a, v4u b) {
 #if 0  // exact even in the fast mode (post-merge lazy clean-up leaves raw values here)
