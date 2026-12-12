@@ -162,6 +162,7 @@ void drain_vu_thread();
 void run_vu_thread();
 double vu_thread_idle_ms();
 std::uint64_t vu1_interpreted_calls();
+std::uint64_t vu0_interpreted_calls();  // VU0 micromode calls with no compiled program (vu_micro.cpp)
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
 enum class Rendered { idle, presented, busy };

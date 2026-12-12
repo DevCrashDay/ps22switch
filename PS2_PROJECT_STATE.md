@@ -456,6 +456,19 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   names/sizes skipped). Real cohorts exported: Tekken-5 vu1 117 + vu0 4, GodOfWar2 vu1 137 + vu0 0;
   --verify clean on Tekken-5 (117/117). `games/` is gitignored, so recipes are local artifacts
   like `entries.txt`. Consumption (vurecomp verifying hashes while compiling) is M2.2 scope.
+- M2.2 VU AOT coverage + fallback counter (2026-12-12): vurecomp compiles every recorded
+  program for both titles (T5: 97 programs/24 jump targets/0 skipped; GoW2: 177/40/0), VU0
+  included (T5's 4 recordings → 8 functions; GoW2 records none — it uses VU0 macro mode from EE
+  code, not micromode, which is why VU0 recordings are sparse). Jump-target discovery
+  (`generate_files` with_targets) covers the internal hops the fight uses. Production-path T5
+  gate (compiled VU linked, `PS2_VU_COUNT=1`): **VU1 interpreted 0/s in the fight, 0 VU0
+  interpreter fallbacks** — the interpreter is now cold-only for recorded titles. (The ~3.2k/s
+  interpreted seen earlier was an artifact of my M1 A/B generated dirs, which contained no VU
+  files at all and ran the JIT/interpreter path; M1 relative deltas still stand, absolutes
+  were never production-path numbers.) Added the missing VU0 half of the warning counter:
+  `vu::interpreted_calls_vu0()` (+ `ps2::vu0_interpreted_calls()` passthrough) with a throttled
+  `[vu0] interpreter fallback #N at %04X` log line. `ps2vu0fallbacktest` PASS (0→1→2);
+  `ps2vu0polltest` PASS; triace PASS, lower-efu pre-existing DIFF unchanged.
 - 2026-12-12 (canary #16): git verified — zero `games/*/gen/*.cpp` edits; commits this session
   `18d4458` (M1.2/M1.3 + vu stub), `ce41387` (M1.1), `ba141bc` (M1.4 mirrors), `a9815c0` (M1.5
   CRT), `526297e` (M1.6 ordering). Card restored to Phase 1 gate state (hashes verified).

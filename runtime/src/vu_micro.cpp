@@ -1129,6 +1129,8 @@ std::atomic<std::uint64_t> g_interpreted_calls{0};
 
 std::uint64_t interpreted_calls() { return g_interpreted_calls.load(std::memory_order_relaxed); }
 
+std::uint64_t interpreted_calls_vu0() { return g_vu0_interpreted; }
+
 void check_jit(ProgramFn compiled, ProgramFn jit) {
     static std::uint64_t calls = 0, escapes = 0, mismatches = 0;
     static std::uint8_t before_mem[16384], jit_mem[16384];
@@ -1614,7 +1616,16 @@ void run(int n, std::uint32_t address) {
         }();
         (void)report;
         const bool compiled = run_compiled_vu0(address);
-        if (compiled) ++g_vu0_compiled; else ++g_vu0_interpreted;
+        if (compiled) {
+            ++g_vu0_compiled;
+        } else {
+            // Interpreter fallback warning counter (Phase 2 M2.2): the first fallback and every 100000th after it are
+            // logged; the counter itself is always available via interpreted_calls_vu0(). A steady stream of these
+            // lines means recordings are missing programs -- record with PS2_VU0_RECORD and rebuild with vurecomp.
+            if (++g_vu0_interpreted == 1 || g_vu0_interpreted % 100000 == 0)
+                std::fprintf(stderr, "[vu0] interpreter fallback #%llu at %04X (no compiled VU0 program)\n",
+                             static_cast<unsigned long long>(g_vu0_interpreted), address & 4095u);
+        }
         static const bool stats = std::getenv("PS2_VU0_STATS") != nullptr;
         if (stats && (g_vu0_compiled + g_vu0_interpreted) % 1000000 == 0)
             std::fprintf(stderr, "[vu0] compiled %llu interpreted %llu\n", static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted));

@@ -36,6 +36,9 @@ void vu0_vi_written(unsigned reg);
 void cancel_vu0_poll();
 Vu0Regs &regs(int unit);
 std::uint64_t interpreted_calls();
+// VU0 micromode calls that found no compiled program and ran in the interpreter (the slow path in run()). Compiled
+// VU0 calls on the cached fast path are not counted, so this is a fallback counter, not a ratio.
+std::uint64_t interpreted_calls_vu0();
 // XGKICK packets that did not end within VU1's data memory (see gif::end_runaway_kick), and the end-of-run line of which program sent them.
 std::uint64_t runaway_kicks();
 void runaway_summary();

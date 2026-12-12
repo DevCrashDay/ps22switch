@@ -1459,6 +1459,7 @@ std::atomic<double> g_vu_idle_ms{0.0};
 
 double vu_thread_idle_ms() { return g_vu_idle_ms.load(); }
 std::uint64_t vu1_interpreted_calls() { return vu::interpreted_calls(); }
+std::uint64_t vu0_interpreted_calls() { return vu::interpreted_calls_vu0(); }
 
 #ifdef __SWITCH__
 }
