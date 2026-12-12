@@ -191,6 +191,18 @@ elseif(NINTENDO_SWITCH AND PS2_SWITCH_PGO STREQUAL "USE")
     add_compile_options(-fprofile-use=${PS2_PGO_DIR} -fprofile-partial-training -fprofile-prefix-path=${CMAKE_BINARY_DIR} -Wno-error=coverage-mismatch)
     target_compile_options(ps2runtime PUBLIC -fprofile-use=${PS2_PGO_DIR} -fprofile-partial-training -fprofile-prefix-path=${CMAKE_BINARY_DIR} -Wno-error=coverage-mismatch)
 endif()
+# Phase 2 (M1.6): hot-function link ordering. PS2_ORDER_FILE is an ld --section-ordering-file from
+# scripts/gen_linker_order.py (KEEP(*(.crt0)) first, then the hottest .text.<fn> sections). Per-function
+# sections come from the Switch toolchain's -ffunction-sections (already on ps2runtime and ps2game), so
+# no codegen change is needed. Off by default: order files are per-title/per-scene training artifacts,
+# and a stale one is silently inert for sections it does not name (only the crt0 guarantee is structural).
+set(PS2_ORDER_FILE "" CACHE FILEPATH "ld --section-ordering-file from scripts/gen_linker_order.py")
+if(NINTENDO_SWITCH AND PS2_ORDER_FILE)
+    if(NOT EXISTS "${PS2_ORDER_FILE}")
+        message(FATAL_ERROR "PS2_ORDER_FILE not found: ${PS2_ORDER_FILE}")
+    endif()
+    add_link_options(-Wl,--section-ordering-file=${PS2_ORDER_FILE})
+endif()
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     # clang's vector builtins for GCC (the Switch build): see the top of this file
     target_compile_options(ps2runtime ${PS2_API} "SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/runtime/include/ps2/gcc_compat.hpp")

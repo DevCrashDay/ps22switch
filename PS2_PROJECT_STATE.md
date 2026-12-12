@@ -427,6 +427,16 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   are stripped (0 FUNC symbols), so retail enablement awaits Ghidra/FLIRT addresses via the
   `functions.names.txt` sidecar — no addresses invented. `ps2crttest` PASS (mirrors, scratchpad,
   overlap, wrap fallback); `tests/codegen_crt.py` PASS; autotests subset PASS with CRT off and on.
+- M1.6 linker ordering (2026-12-12): `scripts/gen_linker_order.py` (samples mode ported from
+  `D:\ps2\make_order.py`; gcda mode sums gcov JSON `execution_count` over a GENERATE build's
+  object tree) + `PS2_ORDER_FILE` CMake option (`-Wl,--section-ordering-file`, KEEP crt0 first).
+  The `-ffunction-sections` blocker does not exist: the toolchain already compiles ps2runtime
+  and ps2game with it (70 `.text.*` sections in one sampled unit object). Switch A/B adjacent
+  pair on Tekken 5 (sample-derived `t5_order.ld`, `_start==0`, hot fn `svcSleepThread` verified
+  at 0x130 after crt0): ordered emu CPU 16.80 ms/frame (p95 16.99) vs unordered rerun minutes
+  later 17.19 (p95 17.27) = −2.3%; fps capped 59.9 both. The first ordered run's −17% vs the
+  prior session was a cooldown confound (same-binary emu CPU drifted 16.81→20.40→17.19 across
+  the session) — only adjacent pairs count. Kept opt-in (order files are per-title artifacts).
 
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
