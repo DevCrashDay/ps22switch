@@ -1,9 +1,11 @@
 #include "vurecomp_gen.hpp"
+#include "fp_tiers.hpp"
 #include "sha256.hpp"
 
 #include "ps2/os.hpp"
 
 #include <map>
+#include <set>
 #include <sstream>
 
 #include <algorithm>
@@ -39,13 +41,14 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
-    std::string vu1_dir, vu0_dir, recipes1, recipes0;
+    std::string vu1_dir, vu0_dir, recipes1, recipes0, fp_exact_path;
     std::vector<std::string> positional;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--vu0-dir" && i + 1 < argc) vu0_dir = argv[++i];
         else if (arg == "--recipes" && i + 1 < argc) recipes1 = argv[++i];
         else if (arg == "--recipes0" && i + 1 < argc) recipes0 = argv[++i];
+        else if (arg == "--fp-exact" && i + 1 < argc) fp_exact_path = argv[++i];
         else if (!arg.starts_with("--")) positional.push_back(arg);
         else {
             std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <dir>] [--recipes <vu1.txt>] [--recipes0 <vu0.txt>]\n");
@@ -138,7 +141,10 @@ int main(int argc, char **argv) {
     };
     if (positional[0] != "-" && !load(ps2::os::path(positional[0]), 1)) return 1;
     if (!vu0_dir.empty() && !load(ps2::os::path(vu0_dir), 0)) return 1;
-    const ps2::vurecomp::Result result = ps2::vurecomp::generate_files(std::move(inputs), out_dir, 0);
+    const std::set<std::uint64_t> exact_keys =
+        fp_exact_path.empty() ? std::set<std::uint64_t>{} : recomp::fptiers::read_vu_exact_keys(fp_exact_path);
+    const ps2::vurecomp::Result result =
+        ps2::vurecomp::generate_files(std::move(inputs), out_dir, 0, 16, true, fp_exact_path.empty() ? nullptr : &exact_keys);
     std::printf("%zu VU programs, %zu of them jump targets%s\n", result.programs, result.jump_targets, result.skipped ? ", the rest left to the interpreter" : "");
     return 0;
 }

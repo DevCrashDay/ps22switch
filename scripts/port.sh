@@ -296,6 +296,7 @@ if compgen -G "$game/vu1/*.bin" > /dev/null || compgen -G "$game/vu0/*.bin" > /d
   recipe_args=()
   [ -f "$game/vu1.txt" ] && recipe_args+=(--recipes "$game/vu1.txt")
   [ -f "$game/vu0.txt" ] && recipe_args+=(--recipes0 "$game/vu0.txt")
+  [ -f "$here/recomp/vu_exact_keys.txt" ] && recipe_args+=(--fp-exact "$here/recomp/vu_exact_keys.txt")
   "$tools/vurecomp" "$game/vu1" "$generated" --vu0-dir "$game/vu0" "${recipe_args[@]}" | tail -1
 else
   # vurecomp replaces the old files itself; with nothing recorded it never runs, so programs of an earlier run would stay in the build.

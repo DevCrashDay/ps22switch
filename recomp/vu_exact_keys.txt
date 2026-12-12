@@ -1,0 +1,4 @@
+# VU programs compiled with the exact truncating ops (Phase 2 M2.5 per-program FP tiers):
+# one registry key (16 hex digits) per line. Programs not listed keep the fast RN ops.
+# 89052C81A08F1F66: the vu/games-triace program (RN build differs by 1 ULP there; exact build passes).
+89052C81A08F1F66

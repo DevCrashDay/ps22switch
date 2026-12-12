@@ -53,7 +53,7 @@ if(NOT EMSCRIPTEN AND NOT NINTENDO_SWITCH)
 
     add_executable(vujit_dump recomp/vujit_dump.cpp runtime/src/vu_jit.cpp)
     target_include_directories(vujit_dump PRIVATE runtime/include runtime/src)
-    add_executable(vurecomp recomp/vurecomp.cpp recomp/vurecomp_gen.cpp)
+    add_executable(vurecomp recomp/vurecomp.cpp recomp/vurecomp_gen.cpp recomp/fp_tiers.cpp)
     target_include_directories(vurecomp PRIVATE runtime/include)
     target_compile_options(vurecomp PRIVATE -Wall -Wextra)
 
@@ -965,6 +965,12 @@ endif()
 if(PS2_GENERATED)
     file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
     add_library(ps2game STATIC ${PS2_UNITS})
+    # Per-program VU FP tiers (Phase 2 M2.5): vu1x_*.cpp programs listed in recomp/vu_exact_keys.txt compile
+    # with the exact truncating ops; all other VU programs keep the fast RN ops. No runtime branch anywhere.
+    file(GLOB PS2_VU_EXACT_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/vu1x_*.cpp")
+    if(PS2_VU_EXACT_UNITS)
+        set_source_files_properties(${PS2_VU_EXACT_UNITS} PROPERTIES COMPILE_DEFINITIONS "PS2_VU4_EXACT=1")
+    endif()
     # a unit that crashed the compiler is built with lower optimisation (scripts/build_units.sh); no list, no change
     include("${CMAKE_SOURCE_DIR}/cmake/lowopt.cmake")
     ps2_lowopt_apply(ps2game)

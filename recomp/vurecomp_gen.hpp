@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -38,7 +39,11 @@ struct Result {
 // found in the runner.
 // with_targets adds the programs the inputs jump to (JALR-style calls), which a game build wants so they need no recording of their own;
 // live compiling leaves them out and builds a target when the game really gets there.
-Result generate_files(std::vector<Input> inputs, const std::filesystem::path &out_dir, std::uint64_t live_stamp, std::size_t per_file = 16, bool with_targets = true);
+// exact_keys (Phase 2 M2.5, recomp/fp_tiers.hpp): programs whose registry key is listed are written to vu1x_*.cpp
+// files instead of vu1_*.cpp; the build compiles those files with -DPS2_VU4_EXACT=1 (CMake per-source definition),
+// so their float ops truncate like the console instead of rounding. Bodies are otherwise identical text.
+Result generate_files(std::vector<Input> inputs, const std::filesystem::path &out_dir, std::uint64_t live_stamp, std::size_t per_file = 16, bool with_targets = true,
+                      const std::set<std::uint64_t> *exact_keys = nullptr);
 
 // For a tool that reads a folder of recordings: the key generate_files gives an input (0 for one it would reject as invalid), and which of
 // two inputs with the same key it builds from. A VU1 key does not hold the address of the code (ps2::vu::program_key_moved), so many recordings

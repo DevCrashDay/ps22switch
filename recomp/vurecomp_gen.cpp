@@ -50,6 +50,7 @@ struct Program {
     std::size_t root = 0;      // the recorded program this one comes from: its place in the recording order (a recorded program: its own)
     bool target = false;       // a jump target that no input named
     std::size_t group = 0;     // the file it is written to
+    bool exact = false;        // per-program FP tier: written to vu1x_*.cpp (compiled -DPS2_VU4_EXACT=1)
 };
 
 std::uint32_t word(const std::vector<std::uint8_t> &code, std::uint32_t at) {
@@ -1445,6 +1446,8 @@ namespace ps2::vurecomp {
 // 22: VU1 programs count the rounds of their loops and give up after 1000000 like the interpreter (#177).
 // 23: adds, subtracts and multiplies round toward zero as the console does (#128).
 // 24: XGKICK executes after a 1-instruction delay so a store in its delay slot completes first.
+// Per-program exact tiers (vu1x_*.cpp via recomp/fp_tiers) do not change generated text -- only which files
+// programs land in and the compile flag those files get -- so no stamp bump (live libraries stay valid).
 const char *const kGeneratorVersion = "vurecomp 24";
 
 // The key a program is built and found under, worked out from its code: VU0 keeps program_key (the address counts), VU1 has program_key_moved
@@ -1464,7 +1467,8 @@ bool better_copy(const T &a, const T &b) {
     return oa != ob ? oa < ob : a.entry < b.entry;
 }
 
-Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::uint64_t live_stamp, std::size_t per_file, bool with_targets) {
+Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::uint64_t live_stamp, std::size_t per_file, bool with_targets,
+                      const std::set<std::uint64_t> *exact_keys) {
     std::vector<Program> programs;
     std::map<std::pair<int, std::uint64_t>, std::size_t> recorded_keys;  // the program of each key, as an index into programs
     for (Input &in : inputs) {
@@ -1532,6 +1536,8 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
     std::vector<Program> vu0_peers;
     for (const Program &q : programs)
         if (q.unit == 0) vu0_peers.push_back(q);
+    if (exact_keys)
+        for (Program &p : programs) p.exact = exact_keys->count(p.key) != 0;
     for (std::size_t i = 0; i < programs.size(); ++i) {
         std::string name, body = generate(programs[i], name, &vu0_peers);
         if (name.empty()) {
@@ -1558,13 +1564,36 @@ Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::u
         if (std::ifstream in(path, std::ios::binary); in) before.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         if (before != text || !fs::exists(path)) std::ofstream(path, std::ios::binary) << text;
     };
-    std::map<std::size_t, std::string> files;
-    for (std::size_t i = 0; i < programs.size(); ++i) files[programs[i].group] += bodies[i];
-    for (const auto &[group, bodies_text] : files) {
+    std::map<std::string, std::string> files;
+    if (exact_keys) {
+        // Per-program tiers: exact-key programs chunk into vu1x_*.cpp (compiled with -DPS2_VU4_EXACT=1); RN
+        // programs keep their recorded-order grouping untouched (root/per_file, assigned above), so with no
+        // matching keys the output is byte-identical to the un-tiered run. Exact programs chunk by their roots'
+        // first-appearance order among exact programs. Bodies are the same text either way.
+        std::map<std::size_t, std::size_t> exact_root_file;
+        std::size_t exact_roots = 0;
+        for (std::size_t i = 0; i < programs.size(); ++i) {
+            const Program &p = programs[i];
+            std::string fname;
+            if (p.exact) {
+                const auto [at, fresh] = exact_root_file.emplace(p.root, exact_roots);
+                if (fresh) ++exact_roots;
+                fname = std::format("vu1x_{:03}.cpp", at->second / per_file);
+            } else {
+                fname = std::format("vu1_{:03}.cpp", p.group);
+            }
+            files[fname] += bodies[i];
+        }
+    } else {
+        std::map<std::size_t, std::string> by_group;
+        for (std::size_t i = 0; i < programs.size(); ++i) by_group[programs[i].group] += bodies[i];
+        for (const auto &[group, bodies_text] : by_group) files[std::format("vu1_{:03}.cpp", group)] = bodies_text;
+    }
+    for (const auto &[file, bodies_text] : files) {
         std::string text = "#include \"ps2/vu_ops.hpp\"\n#include <cstdio>\n\nnamespace gen {\n\nusing namespace ps2;\nusing namespace ps2::vuops;\n\n";
         text += bodies_text;
         text += "}\n";
-        put(std::format("vu1_{:03}.cpp", group), text);
+        put(file, text);
     }
     std::string table = "#include \"ps2/vu_ops.hpp\"\n\nnamespace gen {\n";
     for (const auto &n : names) table += std::format("void {}(ps2::Vu0Regs &r, std::uint8_t *mem);\n", n);
