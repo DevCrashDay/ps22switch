@@ -247,6 +247,11 @@ Program analyse(const Image &image, const std::vector<std::uint32_t> &extra_entr
     explorer.strong(image.entry(), true);
     for (const auto &[address, name] : image.symbols()) explorer.strong(address, true);
     for (std::uint32_t address : extra_entries) explorer.strong(address, true);
+    for (const auto &[address, end] : search.functions)
+        if (explorer.valid_target(address) && end > address) {
+            explorer.strong(address, true);
+            p.function_ends.emplace(address, end);
+        }
     explorer.drain();
 
     std::uint32_t text_begin = p.end, text_end = p.base;

@@ -141,7 +141,7 @@ std::map<std::uint32_t, Toggle> read_toggles(const std::string &path) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--functions file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
     std::fprintf(stderr, "       eerecomp --live-image <captured.bin> --base <hex> --stamp <hex> --out <dir> [--entry <hex>]... [--expect-name <base_crc>] [--dense-checks]\n");
     return 2;
 }
@@ -219,11 +219,12 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    std::string elf_path = argv[1], entries_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir;
+    std::string elf_path = argv[1], entries_path, functions_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir;
     bool stats = false;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--entries" && i + 1 < argc) entries_path = argv[++i];
+        else if (arg == "--functions" && i + 1 < argc) functions_path = argv[++i];
         else if (arg == "--stats") stats = true;
         else if (arg == "--out" && i + 1 < argc) out = argv[++i];
         else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
@@ -238,13 +239,15 @@ int main(int argc, char **argv) {
         const Image image = Image::load(elf_path);
         const Entries entries = entries_path.empty() ? Entries{} : read_entries(entries_path);
         const Links imports = snr2_imports(image);
-        Program program = analyse(image, entries.main, dynamic_sites(imports));
+        Search search;
+        if (!functions_path.empty()) search.functions = read_functions(functions_path);
+        Program program = analyse(image, entries.main, dynamic_sites(imports), search);
         std::map<Op, std::size_t> histogram;
         for (std::uint32_t pc = program.base; pc < program.end; pc += 4)
             if (program.is_code(pc)) ++histogram[decode(*image.word(pc), pc).op];
         const std::size_t code = code_size(program);
-        std::printf("code %zu instructions (%zu KiB), functions %zu, entries %zu, rejected seeds %zu\n",
-                    code, code * 4 / 1024, program.functions.size(), program.entries.size(), program.rejected.size());
+        std::printf("code %zu instructions (%zu KiB), functions %zu (%zu with manifest ends), entries %zu, rejected seeds %zu\n",
+                    code, code * 4 / 1024, program.functions.size(), program.function_ends.size(), program.entries.size(), program.rejected.size());
         if (stats)
             for (const auto &[op, count] : histogram) std::printf("%10zu %s\n", count, name(op));
 

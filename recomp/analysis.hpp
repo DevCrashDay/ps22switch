@@ -4,6 +4,7 @@
 #include "r5900.hpp"
 
 #include <cstdint>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -14,6 +15,7 @@ struct Program {
     std::uint32_t end{};
     std::vector<std::uint8_t> code;
     std::set<std::uint32_t> functions;
+    std::map<std::uint32_t, std::uint32_t> function_ends;  // ends a manifest (functions.txt) proved, start -> end (exclusive); only from the manifest
     std::set<std::uint32_t> entries;
     std::set<std::uint32_t> rejected;
     std::set<std::uint32_t> dynamic;
@@ -37,6 +39,11 @@ struct Search {
     // Addresses that something outside the image points at (words of memory, a jump table that a file brought in) and that may be function
     // starts: taken like the words of the image itself, as an entry point when what follows decodes as code (the check `tentative`).
     std::vector<std::uint32_t> candidates;
+    // Function boundaries an external manifest proved (functions.txt: start -> end, from Ghidra/FLIRT/BSim or ELF FUNC symbols):
+    // each is seeded like an extra entry (walked, an entry, a proved function start) and its end is recorded in
+    // Program::function_ends. Unlike extra entries (entries.txt tokens, which the live runner appends guesses to), these are
+    // only ever boundaries some analysis asserted, so codegen may cut C++ functions at them (PS2_RECOMP_FUNCTION_STARTS).
+    std::map<std::uint32_t, std::uint32_t> functions;
     // Addresses of the image that some other translation serves already (the program's own code, a library made earlier): a call or a
     // tail jump (`jal`, `j`) to one of them is not followed, it stays a call through the dispatcher, so that a library holds what is new
     // and not the whole call tree below one new function.

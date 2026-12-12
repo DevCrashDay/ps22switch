@@ -9,6 +9,9 @@
 /generated/
 /tools/*
 !/tools/ps2_disc_toolkit/
+!/tools/export_ps2_functions.py
+!/tools/ghidra/
+!/tools/ghidra/**
 /build/
 /build-switch/
 

@@ -27,6 +27,11 @@ struct Entries {
 };
 Entries read_entries(const std::string &path);
 
+// functions.txt (Phase 2 M1.1): one proved function boundary per line, "<start hex> <end hex>" (end exclusive), '#' comments.
+// Clean-room by construction: addresses and sizes only, never code bytes. Produced by tools/ghidra/ExportPS2Functions.java
+// (Ghidra/FLIRT/BSim) or tools/export_ps2_functions.py (ELF FUNC symbols). Returns start -> end, first line for a start wins.
+std::map<std::uint32_t, std::uint32_t> read_functions(const std::string &path);
+
 // Jumps and calls of the program that go to an address resolved when the game runs (imports of a relocatable module).
 std::set<std::uint32_t> dynamic_sites(const Links &links);
 

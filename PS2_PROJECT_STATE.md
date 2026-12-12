@@ -400,6 +400,15 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   (`init_exact_gates` aarch64-only called from `main.cpp`); no-op stub in the scalar branch of
   `runtime/include/ps2/vu.hpp`. Subset 3/3 PASS OFF and ON after the fix.
 - Card restored to Phase 1 gate state after A/B (Tekken-5.nro `f6addaea…`, launch `2850647e…`).
+- M1.1 manifests (2026-12-12): `functions.txt` schema (`<start> <end>` per line, `#` comments,
+  clean-room) parsed by `read_functions` in `recomp/eerecomp_gen.cpp`, fed via `eerecomp
+  --functions` into `Search::functions`: seeded as entries + promoted to `Program::functions`,
+  ends recorded in `Program::function_ends`. `entries.txt`/ee_live dedup untouched. Exporters:
+  `tools/export_ps2_functions.py` (ELF FUNC symbols, tested) and
+  `tools/ghidra/ExportPS2Functions.java` (+README: Ghidra 12.2/JDK21/emotionengine-reloaded
+  2.1.39 required, **not installed or run on this machine** — script unverified until a headless
+  run happens). `tests/functions_manifest.py` PASS (manifest proves a symbol-less jump target
+  under mode 2, exporter output asserted, malformed line rejected).
 
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS

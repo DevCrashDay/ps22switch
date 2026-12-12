@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <sstream>
 #include <chrono>
 #include <cstring>
 #include <fstream>
@@ -25,6 +26,33 @@ Entries read_entries(const std::string &path) {
             entries.modules[token.substr(0, colon)].push_back(static_cast<std::uint32_t>(std::stoul(token.substr(colon + 1), nullptr, 16)));
     }
     return entries;
+}
+
+std::map<std::uint32_t, std::uint32_t> read_functions(const std::string &path) {
+    std::map<std::uint32_t, std::uint32_t> functions;
+    std::ifstream file(ps2::os::path(path));
+    if (!file) throw std::runtime_error("cannot open functions file " + path);
+    std::string line;
+    std::size_t lineno = 0;
+    while (std::getline(file, line)) {
+        ++lineno;
+        if (const auto hash = line.find('#'); hash != std::string::npos) line.erase(hash);
+        std::istringstream tokens(line);
+        std::string start_token, end_token, extra;
+        if (!(tokens >> start_token)) continue;
+        const auto bad = [&] { throw std::runtime_error(path + ":" + std::to_string(lineno) + ": functions.txt lines are '<start hex> <end hex>'"); };
+        if (!(tokens >> end_token) || (tokens >> extra)) bad();
+        std::uint32_t start = 0, end = 0;
+        try {
+            start = static_cast<std::uint32_t>(std::stoul(start_token, nullptr, 16));
+            end = static_cast<std::uint32_t>(std::stoul(end_token, nullptr, 16));
+        } catch (const std::exception &) {
+            bad();
+        }
+        if (((start | end) & 3u) || end <= start) bad();
+        functions.emplace(start, end);
+    }
+    return functions;
 }
 
 std::set<std::uint32_t> dynamic_sites(const Links &links) {
