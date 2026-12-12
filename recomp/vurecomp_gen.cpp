@@ -23,6 +23,24 @@ namespace {
 constexpr std::uint32_t kMask = 16383u;
 constexpr int kAcc = 32;
 
+// Flag-site statistics (PS2_VU_FLAGSTATS=1, Phase 2 M2.3 measurement): programs by flag mode and flag/clip sites by
+// the liveness the generator computed, printed once by generate_files. Read-only; no codegen change.
+struct FlagStats {
+    std::size_t programs_eager = 0, programs_late = 0, programs_end = 0;
+    std::size_t sites_live = 0, sites_dead = 0;      // upper(hi).sets_flags sites, by site_live
+    std::size_t clip_sites = 0;                       // upper() Clip sites (vclip_value + set_clip, always emitted today)
+    std::size_t clip_dead = 0, clip_out = 0, clip_full = 0;  // by clip liveness level (0 dead / 1 live-out / 2 full)
+    std::size_t any_status_sites = 0;                 // sites forced live by any_status/any_status_low in a program with such readers
+};
+FlagStats &flag_stats() {
+    static FlagStats stats;
+    return stats;
+}
+bool flag_stats_on() {
+    static const bool on = [] { const char *e = std::getenv("PS2_VU_FLAGSTATS"); return e && std::string_view(e) == "1"; }();
+    return on;
+}
+
 struct Program {
     std::uint64_t key;
     std::uint32_t entry;
@@ -83,7 +101,9 @@ std::string lane_mask(unsigned d) {
 // (generate()): with it false the sticky bits are left out, as they are already set.
 enum FlagMode { kFlagsEager, kFlagsLate, kFlagsEnd };
 
-Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, FlagMode mode = kFlagsEager) {
+// Clip-site emission level (Phase 2 M2.3, generate()): 2 = full (compute + r.clip + ring push), 1 = live-out only
+// (compute + r.clip, no ring push: no reader in this program can select the slot), 0 = dead (emit nothing).
+Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, FlagMode mode = kFlagsEager, int clip_level = 2) {
     Upper u;
     const bool late_flags = mode != kFlagsEager;
     const auto set_flags = [&](const std::string &value, unsigned d) {
@@ -174,8 +194,9 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, FlagMode mode
     }
     if (kind == Nop) return u;
     if (kind == Clip) {
+        if (clip_level == 0) return u;
         u.pre = std::format("const std::uint32_t uclip = vclip_value(r, r.vf[{}], r.vf[{}].w[3]); ", fs, ft);
-        u.post = "r.clip = uclip; fl.set_clip(uclip, fl.t); ";
+        u.post = clip_level == 1 ? "r.clip = uclip; " : "r.clip = uclip; fl.set_clip(uclip, fl.t); ";
         return u;
     }
     unsigned d = dest;
@@ -411,6 +432,7 @@ struct Lower {
     std::string after_upper;
     int writes = -1;
     bool reads_flags = false, reads_status = false;
+    bool reads_clip = false;  // FCOR/FSOR/FMOR/FCAND (lower opcodes 0x10/0x12/0x13/0x1C)
     // FSAND with a mask inside the low four bits: reads only the flags of one result, which FlagPipeV keeps (status_low()).
     bool reads_status_low = false;
     bool branch = false, jump = false, kick = false;
@@ -570,10 +592,10 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
         break;
     case 0x08: c = std::format("set_vi(r, {}, r.vi[{}] + {}u); ", it, is, imm15); break;
     case 0x09: c = std::format("set_vi(r, {}, r.vi[{}] - {}u); ", it, is, imm15); break;
-    case 0x10: c = std::format("set_vi(r, 1, (fl.clip() & 0xFFFFFFu) == {}u ? 1u : 0u); ", w & 0xFFFFFFu); break;
+    case 0x10: c = std::format("set_vi(r, 1, (fl.clip() & 0xFFFFFFu) == {}u ? 1u : 0u); ", w & 0xFFFFFFu); l.reads_clip = true; break;
     case 0x11: c = std::format("r.clip = {}u; fl.set_clip(r.clip, fl.t - 4u); ", w & 0xFFFFFFu); break;
-    case 0x12: c = std::format("set_vi(r, 1, (fl.clip() & {}u) ? 1u : 0u); ", w & 0xFFFFFFu); break;
-    case 0x13: c = std::format("set_vi(r, 1, ((fl.clip() | {}u) & 0xFFFFFFu) == 0xFFFFFFu ? 1u : 0u); ", w & 0xFFFFFFu); break;
+    case 0x12: c = std::format("set_vi(r, 1, (fl.clip() & {}u) ? 1u : 0u); ", w & 0xFFFFFFu); l.reads_clip = true; break;
+    case 0x13: c = std::format("set_vi(r, 1, ((fl.clip() | {}u) & 0xFFFFFFu) == 0xFFFFFFu ? 1u : 0u); ", w & 0xFFFFFFu); l.reads_clip = true; break;
     case 0x14: c = std::format("set_vi(r, {}, (fl.status() & 0xFFFu) == {}u ? 1u : 0u); ", it, imm12); l.reads_flags = l.reads_status = true; break;
     case 0x15: l.after_upper = std::format("r.status = (r.status & 0x3Fu) | {}u; fl.force_mac(r.mac, r.status); ", imm12 & 0xFC0u); l.reads_flags = l.reads_status = true; break;
     case 0x16:
@@ -591,7 +613,7 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
     case 0x18: c = std::format("set_vi(r, {}, (fl.mac() & 0xFFFFu) == r.vi[{}] ? 1u : 0u); ", it, is); l.reads_flags = true; break;
     case 0x1A: c = std::format("set_vi(r, {}, fl.mac() & r.vi[{}]); ", it, is); l.reads_flags = true; break;
     case 0x1B: c = std::format("set_vi(r, {}, (fl.mac() & 0xFFFFu) | r.vi[{}]); ", it, is); l.reads_flags = true; break;
-    case 0x1C: c = std::format("set_vi(r, {}, fl.clip() & 0xFFFu); ", it); break;
+    case 0x1C: c = std::format("set_vi(r, {}, fl.clip() & 0xFFFu); ", it); l.reads_clip = true; break;
     case 0x20: c = "pend = true; "; l.branch = true; l.target = target; break;
     case 0x21: c = std::format("set_vi(r, {}, {}); pend = true; ", it, link()); l.branch = true; l.target = target; break;
     case 0x24: c = std::format("jpc = (static_cast<std::uint32_t>(r.vi[{}]) * 8u) & {}u; pendj = true; ", is, kMask); l.jump = true; break;
@@ -813,6 +835,95 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             }
         }
     }
+    // CLIP liveness (Phase 2 M2.3, PS2_VU_CLIP_LIVE=1): the same backward shape as live_in, but for the clip flags
+    // alone and with exits NOT counted as readers (a clip def that only reaches a way out is live-out level 1, not
+    // level 2). A clip def is an upper Clip (funct >= 0x3C, index 0x1F, as upper() decodes it) or the lower CLIP
+    // immediate setter (its generated code holds fl.set_clip(). Maturation is approximated exactly as live_in
+    // approximates it for MAC/status: a def kills incoming liveness unless a clip reader, branch or jump sits
+    // within the next three pairs.
+    const bool clip_live_on = [] { const char *e = std::getenv("PS2_VU_CLIP_LIVE"); return e && std::string_view(e) == "1"; }();
+    const auto is_clip_def = [&](std::uint32_t pc) {
+        const std::uint32_t hi = word(p.code, pc + 4);
+        const unsigned funct = hi & 63u;
+        const bool upper_clip = funct >= 0x3Cu && (((hi >> 6) & 31u) * 4u + (funct & 3u)) == 0x1Fu;
+        return upper_clip || lowers[pc].code.find("fl.set_clip(") != std::string::npos;
+    };
+    std::map<std::uint32_t, bool> clip_in;
+    if (clip_live_on || flag_stats_on()) {
+        for (std::uint32_t pc : pcs) clip_in[pc] = false;
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto it = pcs.rbegin(); it != pcs.rend(); ++it) {
+                const std::uint32_t pc = *it;
+                bool out = false;
+                for (std::int64_t s : successors(pc))
+                    if (s >= 0 && in.count(static_cast<std::uint32_t>(s))) out = out || clip_in[static_cast<std::uint32_t>(s)];
+                bool reader_near = false;
+                for (std::uint32_t k = 1; k <= 3; ++k) {
+                    const std::uint32_t q = (pc + 8u * k) & kMask;
+                    if (in.count(q) && (lowers[q].reads_clip || lowers[q].branch || lowers[q].jump)) reader_near = true;
+                }
+                const bool kills = is_clip_def(pc) && !reader_near;
+                const bool v = lowers[pc].reads_clip || (!kills && out);
+                if (v != clip_in[pc]) {
+                    clip_in[pc] = v;
+                    changed = true;
+                }
+            }
+        }
+    }
+    // Accumulation needs (Phase 2 M2.3 correction): a clip def's bits are shifted left 6 by every later def
+    // (vclip_value: ((r.clip << 6) | f)), so even a def no reader selects still feeds later defs' values -- and
+    // r.clip at a way out -- until four more defs have shifted it out of the 24-bit register. B[pc][k] (k = 0..3):
+    // the contribution of the def k defs before pc is needed downstream. Readers seed all of B (they may select
+    // any of the last four defs, maturation permitting), exits seed all of B (r.clip is observable there), a
+    // VCLIP def shifts needs by one def, and a CLIP-immediate def replaces the value outright (needs cleared).
+    // A def at pc is level 0 (emit nothing) iff it is not selected by any reader (clip_in above) and B at its
+    // successors does not need distance 0 (its own contribution).
+    std::map<std::uint32_t, std::array<bool, 4>> clip_need;
+    if (clip_live_on || flag_stats_on()) {
+        for (std::uint32_t pc : pcs) clip_need[pc] = {false, false, false, false};
+        const auto is_clip_imm_def = [&](std::uint32_t pc) {
+            return lowers[pc].code.find("fl.set_clip(") != std::string::npos;
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (auto it = pcs.rbegin(); it != pcs.rend(); ++it) {
+                const std::uint32_t pc = *it;
+                std::array<bool, 4> out = {false, false, false, false};
+                for (std::int64_t s : successors(pc)) {
+                    if (s < 0 || !in.count(static_cast<std::uint32_t>(s))) {
+                        out = {true, true, true, true};  // exit: r.clip observable with all contributions present
+                    } else {
+                        const auto &bs = clip_need[static_cast<std::uint32_t>(s)];
+                        for (int k = 0; k < 4; ++k) out[k] = out[k] || bs[k];
+                    }
+                }
+                std::array<bool, 4> v = {false, false, false, false};
+                if (lowers[pc].reads_clip) v = {true, true, true, true};
+                else if (is_clip_imm_def(pc)) v = {false, false, false, false};  // replaces r.clip outright
+                else if (is_clip_def(pc)) v = {out[1], out[2], out[3], false};    // VCLIP: defs shift needs by one
+                else v = out;
+                if (v != clip_need[pc]) {
+                    clip_need[pc] = v;
+                    changed = true;
+                }
+            }
+        }
+    }
+    const auto clip_level_at = [&](std::uint32_t pc) {
+        if (!clip_live_on && !flag_stats_on()) return 2;
+        bool intra = false;
+        bool need0 = false;
+        for (std::int64_t s : successors(pc)) {
+            if (s < 0 || !in.count(static_cast<std::uint32_t>(s))) need0 = true;  // exit sees this def at distance 0
+            else {
+                intra = intra || clip_in[static_cast<std::uint32_t>(s)];
+                need0 = need0 || clip_need[static_cast<std::uint32_t>(s)][0];
+            }
+        }
+        return intra ? 2 : need0 ? 1 : 0;
+    };
     std::map<std::uint32_t, int> def;
     std::map<std::uint32_t, std::vector<std::uint32_t>> preds;
     std::set<std::uint32_t> targets;
@@ -1052,6 +1163,11 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     const bool end_flags = p.unit != 0 && !any_flags && !any_status && !any_status_low && !g_eager_flags;
     const bool late_flags = (p.unit != 0 && any_flags && !any_status && !g_eager_flags) || end_flags;
     const FlagMode flag_mode = end_flags ? kFlagsEnd : late_flags ? kFlagsLate : kFlagsEager;
+    if (flag_stats_on()) {
+        if (flag_mode == kFlagsEager) ++flag_stats().programs_eager;
+        else if (flag_mode == kFlagsLate) ++flag_stats().programs_late;
+        else ++flag_stats().programs_end;
+    }
     // With FlagPipeV the body is a template on kSticky, and the function the table calls runs it with kSticky false when the status
     // it starts with already has the sticky zero and sign bits (0xC0): the sticky bits of a FlagPipeV program only go from 0 to 1
     // (it has no FSSET), and its sticky overflow bit is never set (vu_ops.hpp), so the sticky work would change nothing. That is
@@ -1108,7 +1224,23 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         for (std::int64_t s : successors(pc)) out_live = out_live || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
         // A program that reads the status keeps every flag site live; elsewhere a dead site only adds to the sticky bits (upper()).
         const bool site_live = any_status || any_status_low || out_live;
-        const Upper u = upper(hi, site_live, p.unit == 0, flag_mode);
+        const bool clip_def = is_clip_def(pc);
+        const int clip_level = clip_def && clip_live_on ? clip_level_at(pc) : 2;
+        const Upper u = upper(hi, site_live, p.unit == 0, flag_mode, clip_level);
+        if (flag_stats_on()) {
+            if (u.sets_flags) {
+                if (site_live) ++flag_stats().sites_live;
+                else ++flag_stats().sites_dead;
+                if (any_status || any_status_low) ++flag_stats().any_status_sites;
+            }
+            if (clip_def) {
+                ++flag_stats().clip_sites;
+                const int lvl = clip_level_at(pc);
+                if (lvl == 0) ++flag_stats().clip_dead;
+                else if (lvl == 1) ++flag_stats().clip_out;
+                else ++flag_stats().clip_full;
+            }
+        }
         const Lower &l = lowers[pc];
         std::string body;
         if (lazy) {
@@ -1119,6 +1251,12 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         if (const auto kb = keep_bk.find(pc); kb != keep_bk.end()) body += std::format("next_bk = r.vi[{}]; ", kb->second);
         body += u.pre;
         std::string lcode = l.code;
+        if (clip_live_on && lcode.find("fl.set_clip(") != std::string::npos) {
+            // The lower CLIP immediate setter (0x11): level 1 keeps the r.clip write for whoever reads it after the
+            // program, level 0 drops the whole setter (its code writes no VI register, so nothing else is lost).
+            if (clip_level == 0) lcode.clear();
+            else if (clip_level == 1) replace_all(lcode, "fl.set_clip(r.clip, fl.t - 4u); ", "");
+        }
         if (const auto d = delay.find(pc); d != delay.end()) {
             for (int reg = 1; reg < 16; ++reg) {
                 if (d->second == 2) replace_all(lcode, std::format("r.vi[{}]", reg), std::format("(bi == {} ? bk : r.vi[{}])", reg, reg));
@@ -1475,6 +1613,14 @@ PS2_LIVE_EXPORT const ps2::vu::Program *ps2_vu_live_init(const ps2::vu::LiveHost
     }
     result.programs = programs.size();
     for (const Program &p : programs) result.keys.push_back(p.key);
+    if (flag_stats_on()) {
+        const FlagStats &s = flag_stats();
+        std::fprintf(stderr,
+                     "[vu-flagstats] programs eager=%zu late=%zu end=%zu; flag sites live=%zu dead=%zu "
+                     "(in any_status programs=%zu); clip sites=%zu (dead=%zu live-out=%zu full=%zu)\n",
+                     s.programs_eager, s.programs_late, s.programs_end, s.sites_live, s.sites_dead, s.any_status_sites,
+                     s.clip_sites, s.clip_dead, s.clip_out, s.clip_full);
+    }
     return result;
 }
 

@@ -447,6 +447,17 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   The ≥54/55 full-suite gate remains owed before M1 can be called closed; every runtime change
   in M1 is either default-off (codegen passes, CRT) or semantics-proved (mirror loads, vu stub
   is x86-only), which bounds the risk but does not discharge the gate.
+- M2.3 clip-flag liveness (2026-12-12, opt-in `PS2_VU_CLIP_LIVE=1`): backward liveness for CLIP
+  in `recomp/vurecomp_gen.cpp` (reads_clip marking, intra-program fixpoint + a def-distance
+  contribution fixpoint: clip values accumulate `((old<<6)|f)`, so a def is only fully elidable
+  when no reader selects it and its contribution is shifted out by 4+ later defs or replaced by a
+  CLIP immediate). Measured on recordings: T5 clip sites 532 = 335 live-out (ring push dropped) /
+  197 full / **0 dead**; GoW2 537 = 63/474/0 — accumulation makes true-dead clip defs vanish.
+  Differential test `tests/vu_clip_live.py` PASS (on ≡ off, both directions of the maturation
+  window; it caught the accumulation bug in the first implementation). Switch adjacent-pair A/B
+  on T5: clip-live emu 17.75 ms/frame vs unordered rerun 17.46 (no win; fps tail 56.1 vs 57.1) —
+  kept opt-in default-OFF, not enabled. MAC/STATUS dead sites were already sticky-only via the
+  prior live_in analysis (T5: 824 live / 4545 dead sites); no further headroom measured there.
 - M2.1 VU recipes (2026-12-12): `scripts/export_vu_recipes.py` emits `vu0.txt`/`vu1.txt`
   (`<key> <entryPC> <sha256> <size> <source>`, sorted, clean-room) from the recordings the
   runtime writes during explore (`PS2_VU_RECORD`/`PS2_VU0_RECORD` in `vu_micro.cpp`:
