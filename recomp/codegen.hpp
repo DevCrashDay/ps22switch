@@ -2,6 +2,7 @@
 
 #include "analysis.hpp"
 #include "elf.hpp"
+#include "pnach_codegen.hpp"
 #include "snr2.hpp"
 
 #include <cstdint>
@@ -27,6 +28,9 @@ struct CodegenOptions {
     std::uint32_t unit_bits = 14;
     std::set<std::uint32_t> probes;
     std::map<std::uint32_t, Toggle> toggles;
+    // Dual-path .pnach sites (Phase 2 M3.3, recomp/pnach_codegen.hpp): first patched address -> group.
+    // Both versions are emitted behind ps2::pnach's frame-latched bit (site.bit); originals come from the ELF.
+    std::map<std::uint32_t, pnach::Site> pnach;
     // Guest CRT routines to replace with native implementations (PS2_RECOMP_CRT=1, runtime/src/crt_overrides.cpp):
     // guest address -> canonical name (memcpy/memmove/memset/memcmp/strncpy/strlen), from a per-title --crt-hooks file
     // (retail ELFs are stripped, so symbol names alone do not reach them). Symbol names in the ELF are used as a

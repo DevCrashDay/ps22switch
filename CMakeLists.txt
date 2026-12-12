@@ -46,6 +46,7 @@ if(NOT EMSCRIPTEN AND NOT NINTENDO_SWITCH)
         recomp/elf.cpp
         recomp/analysis.cpp
         recomp/codegen.cpp
+        recomp/pnach_codegen.cpp
         recomp/eerecomp_gen.cpp
         recomp/snr2.cpp)
     target_include_directories(eerecomp PRIVATE runtime/include)
@@ -56,6 +57,12 @@ if(NOT EMSCRIPTEN AND NOT NINTENDO_SWITCH)
     add_executable(vurecomp recomp/vurecomp.cpp recomp/vurecomp_gen.cpp recomp/fp_tiers.cpp)
     target_include_directories(vurecomp PRIVATE runtime/include)
     target_compile_options(vurecomp PRIVATE -Wall -Wextra)
+
+    # ioprecomp: static R3000A lifter for recorded IOP module images (Phase 2 M3.2); its output goes to a
+    # game's generated dir like the VU bodies (runtime/src/iop/ioprecomp.hpp is the dispatch contract).
+    add_executable(ioprecomp recomp/ioprecomp.cpp recomp/ioprecomp_gen.cpp)
+    target_include_directories(ioprecomp PRIVATE runtime/include runtime/src)
+    target_compile_options(ioprecomp PRIVATE -Wall -Wextra)
 
     # chdunpack: unpacks a .chd disc image on all cores (recomp/chdunpack/). scripts/port.sh uses it when it is built and
     # falls back to scripts/chd.py when it is not. Plain C++20, no libraries; on Windows linked static so it needs no DLL of the compiler.
@@ -111,6 +118,8 @@ else()
         runtime/src/gs/raster.cpp
         runtime/src/iop/cpu.cpp
         runtime/src/iop/kernel.cpp
+        runtime/src/iop/manifest.cpp
+        runtime/src/iop/ioprecomp.cpp
         runtime/src/iop/libs.cpp
         runtime/src/iop/hw.cpp
         runtime/src/iop/spu2.cpp
@@ -132,7 +141,7 @@ else()
         # (runtime/src/ee_live.cpp, docs/ee-live.md): the translator is the one of the eerecomp tool, and the headers its output includes
         # are embedded in the runner as well.
         target_sources(ps2runtime PRIVATE recomp/eerecomp_gen.cpp recomp/codegen.cpp recomp/analysis.cpp recomp/elf.cpp recomp/snr2.cpp)
-        foreach(entry "cpu:Cpu" "fpu:Fpu" "vu:Vu" "vu_ops:VuOps" "memory:Memory" "mmi:Mmi" "generated:Generated" "ee_live_abi:EeLiveAbi")
+        foreach(entry "cpu:Cpu" "fpu:Fpu" "vu:Vu" "vu_ops:VuOps" "memory:Memory" "mmi:Mmi" "generated:Generated" "ee_live_abi:EeLiveAbi" "pnach:Pnach")
             string(REPLACE ":" ";" pair "${entry}")
             list(GET pair 0 hdr)
             list(GET pair 1 sym)
@@ -974,7 +983,7 @@ if(PS2_GENERATED)
     # a unit that crashed the compiler is built with lower optimisation (scripts/build_units.sh); no list, no change
     include("${CMAKE_SOURCE_DIR}/cmake/lowopt.cmake")
     ps2_lowopt_apply(ps2game)
-    target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
+    target_include_directories(ps2game PRIVATE "${PS2_GENERATED}" runtime/src)
     target_link_libraries(ps2game PUBLIC ps2runtime)
     target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
     set(PS2_GAME_OPT "" CACHE STRING "extra compile options for the translated game units (e.g. -Os)")

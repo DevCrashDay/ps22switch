@@ -1,15 +1,16 @@
 #pragma once
 
-// Minimal one-shot SHA-256 (FIPS 180-4) for tool-side hash verification (vurecomp --recipes against the
-// clean-room vu0.txt/vu1.txt manifests). Recordings are at most 16 KiB, so a whole-buffer implementation
-// is enough; no streaming state. Output is lowercase hex, matching hashlib.sha256().hexdigest().
+// Minimal one-shot SHA-256 (FIPS 180-4), shared by the recomp tools (vurecomp --recipes verification
+// against the clean-room vu0.txt/vu1.txt manifests) and the runtime (Phase 2 M3.1 IOP manifest hashes).
+// Whole-buffer only (recordings/modules are at most a few MiB); no streaming state. Output is lowercase
+// hex, matching hashlib.sha256().hexdigest().
 
 #include <cstdint>
 #include <cstring>
 #include <string>
 #include <vector>
 
-namespace recomp::sha256 {
+namespace ps2::sha256 {
 
 inline std::string hex(const void *data, std::size_t len) {
     static constexpr std::uint32_t K[64] = {
@@ -62,4 +63,4 @@ inline std::string hex(const void *data, std::size_t len) {
     return out;
 }
 
-}  // namespace recomp::sha256
+}  // namespace ps2::sha256

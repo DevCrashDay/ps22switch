@@ -359,6 +359,7 @@ private:
 
     void write_body(std::uint32_t end) {
         pending_ = 0;
+        pnach_skip_ = 0;
         bool falls = false, skip = false, open = false;
         for (std::uint32_t a = base_; a < end; a += 4) {
             cur_ = a;
@@ -368,6 +369,10 @@ private:
                 continue;
             }
             const bool labelled = labels_.count(a) != 0;
+            if (pnach_skip_ && !labelled) {
+                --pnach_skip_;
+                continue;
+            }
             if (skip && !labelled) {
                 skip = false;
                 continue;
@@ -390,14 +395,20 @@ private:
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {
+                std::size_t advance = 1;
                 if (const auto t = options_.toggles.find(a); t != options_.toggles.end()) {
                     toggled(i, t->second);
+                } else if (const auto p = options_.pnach.find(a); p != options_.pnach.end()) {
+                    flags_dead_ = false;  // the patched version may set flags the dead-flag pass cannot see
+                    pnach_gated(i, p->second);
+                    advance = p->second.words.size();
+                    pnach_skip_ = advance - 1;
                 } else {
                     flags_dead_ = vu0_flags_unseen(i);
                     simple(i);
                     flags_dead_ = false;
                 }
-                ++pending_;
+                pending_ += advance;
                 falls = true;
             } else if (i.op == Eret) {
                 flush();
@@ -452,6 +463,43 @@ private:
         line("} else {");
         simple(i);
         line("}");
+    }
+
+    // True when `a` is covered by a .pnach group (first or later word): peephole passes must stop there,
+    // exactly as at a game-variable toggle.
+    bool at_pnach(std::uint32_t a) const {
+        for (const auto &[first, site] : options_.pnach)
+            if (a - first < 4 * static_cast<std::uint32_t>(site.words.size())) return true;
+        return false;
+    }
+
+    // Both versions of a .pnach group (Phase 2 M3.3): the patched words when the frame-latched toggle bit
+    // is set, the ELF words otherwise. The mask is copied into a local first, so a multi-word patch reads
+    // one snapshot and can never tear half-original/half-patched when toggled mid-frame. Plain
+    // instructions only (no branch, no delay slot, no label inside the group); anything else is a
+    // recompile-time error, never a silent miscompile.
+    void pnach_gated(const Insn &i, const pnach::Site &site) {
+        const std::uint32_t a = i.pc;
+        if (a >= 4 && p_.is_code(a - 4) && flow(at(a - 4).op) != Flow::None)
+            throw std::runtime_error(std::format("pnach site at {:08X}: in a delay slot (move the patch)", a));
+        for (std::size_t k = 0; k < site.words.size(); ++k) {
+            const std::uint32_t at_k = a + 4 * static_cast<std::uint32_t>(k);
+            if (k > 0 && labels_.count(at_k))
+                throw std::runtime_error(std::format("pnach site at {:08X}: a label falls inside the group (split the patch)", a));
+            if (!in_unit(at_k) || !p_.is_code(at_k))
+                throw std::runtime_error(std::format("pnach site at {:08X}: the group leaves the unit or unanalyzed code", a));
+            if (flow(at(at_k).op) != Flow::None)
+                throw std::runtime_error(std::format("pnach site at {:08X}: an original word is not a plain instruction", a));
+            const Insn alt = decode(site.words[k], at_k);
+            if (flow(alt.op) != Flow::None || alt.op == Invalid)
+                throw std::runtime_error(std::format("pnach site at {:08X}: a patched word is not a plain instruction", a));
+        }
+        line("{ const std::uint32_t pnach_mask_ = ps2::pnach::frame_mask();");
+        line(std::format("if (pnach_mask_ & (1u << {}u)) {{", site.bit));
+        for (std::size_t k = 0; k < site.words.size(); ++k) simple(decode(site.words[k], a + 4 * static_cast<std::uint32_t>(k)));
+        line("} else {");
+        for (std::size_t k = 0; k < site.words.size(); ++k) simple(k == 0 ? i : at(a + 4 * static_cast<std::uint32_t>(k)));
+        line("} }");
     }
 
     void line(const std::string &text) {
@@ -848,10 +896,11 @@ private:
         const std::uint32_t x = i.rt() == 0 ? i.rs() : i.rs() == 0 ? i.rt() : 0u;
         const std::uint32_t t = i.branch_target(), a = i.pc;
         if (x == 0 || t >= a || !in_unit(t) || !have_label(t)) return 0;
-        if (options_.probes.count(a) || options_.toggles.count(a) || options_.probes.count(a + 4) || options_.toggles.count(a + 4)) return 0;
+        if (options_.probes.count(a) || options_.toggles.count(a) || at_pnach(a) || options_.probes.count(a + 4) || options_.toggles.count(a + 4) ||
+            at_pnach(a + 4)) return 0;
         int counts = 0;
         for (std::uint32_t p = t; p < a; p += 4) {
-            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p) || options_.toggles.count(p)) return 0;
+            if (!p_.is_code(p) || (p != t && labels_.count(p)) || options_.probes.count(p) || options_.toggles.count(p) || at_pnach(p)) return 0;
             const Insn s = at(p);
             if (s.word == 0u) continue;
             if ((s.op != Addiu && s.op != Addi) || s.rs() != x || s.rt() != x || s.simm() != -1) return 0;
@@ -956,7 +1005,7 @@ private:
     bool vu0_flags_unseen(const Insn &i) {
         if (vu0_old_ || vu0_flag_effect(i) != Vu0Flags::Sets) return false;
         return vu0_flags_dead(i.pc, [&](std::uint32_t a, Insn &next) {
-            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) || options_.toggles.count(a)) return false;
+            if (!in_unit(a) || !p_.is_code(a) || labels_.count(a) || options_.probes.count(a) || options_.toggles.count(a) || at_pnach(a)) return false;
             next = at(a);
             return flow(next.op) == Flow::None;
         });
@@ -969,11 +1018,11 @@ private:
     bool vu0_known_flushed(std::uint32_t pc, unsigned reg, unsigned lanes) const {
         if (vu0_old_ || known_off_) return false;
         return recomp::vu0_known_flushed(pc, reg, lanes, [&](std::uint32_t a, Insn &prev) {
-            if (labels_.count(a) || options_.probes.count(a) || options_.toggles.count(a)) return false;
+            if (labels_.count(a) || options_.probes.count(a) || options_.toggles.count(a) || at_pnach(a)) return false;
             if (a < base_ + 8u || !in_unit(a - 4u) || !p_.is_code(a - 4u) || !p_.is_code(a - 8u)) return false;
             prev = at(a - 4u);
             if (flow(prev.op) != Flow::None || flow(at(a - 8u).op) != Flow::None) return false;  // a jump, or the delay slot of one
-            return !options_.probes.count(a - 4u) && !options_.toggles.count(a - 4u);
+            return !options_.probes.count(a - 4u) && !options_.toggles.count(a - 4u) && !at_pnach(a - 4u) && !at_pnach(a);
         });
     }
     // The K arguments for a call: "<F, KS, KT, KA>" when any is known, else "" (the call stays as it was).
@@ -1418,6 +1467,7 @@ private:
     std::uint32_t base_{};
     std::set<std::uint32_t> labels_;
     bool flags_dead_{};  // the instruction simple() is writing sets vector-unit flags that nothing can see (vu0_flags_unseen)
+    std::size_t pnach_skip_ = 0;  // words still covered by the .pnach group just emitted (write_body skips them)
     const bool vu0_old_ = [] { const char *e = std::getenv("PS2_VU0_HELPERS"); return e && std::string_view(e) == "old"; }();
     const bool known_off_ = [] { const char *e = std::getenv("PS2_VU0_KNOWN"); return e && std::string_view(e) == "0"; }();
     const bool countdown_off_ = [] { const char *e = std::getenv("PS2_EE_COUNTDOWN"); return e && std::string_view(e) == "0"; }();
@@ -1463,7 +1513,8 @@ void generate(const std::vector<Translation> &translations, const CodegenOptions
     // A live library (options.live_stamp, runtime/src/ee_live.cpp) is compiled against the live variant of the runtime headers: the
     // runner's functions are reached through a table (ps2/ee_live_abi.hpp), defined once in table.cpp.
     const bool live = options.live_stamp != 0;
-    header << "#pragma once\n\n" << (live ? "#define PS2_LIVE_EE 1\n" : "") << "#include \"ps2/generated.hpp\"\n\nnamespace gen {\n";
+    header << "#pragma once\n\n" << (live ? "#define PS2_LIVE_EE 1\n" : "") << "#include \"ps2/generated.hpp\"\n"
+           << (options.pnach.empty() ? "" : "#include \"ps2/pnach.hpp\"\n") << "\nnamespace gen {\n";
     if (live) table << "#define PS2_LIVE_EE 1\n#define PS2_LIVE_EE_DEFINE 1\n#include \"ps2/ee_live_abi.hpp\"\n";
     table << "#include \"units.hpp\"\n\nnamespace gen {\n\n";
     std::size_t written = 0, main_units = 0, module_count = 0;

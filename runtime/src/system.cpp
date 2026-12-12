@@ -15,6 +15,7 @@ extern "C" void __gcov_dump();
 #include "iop/sif.hpp"
 #include "iop/sio2.hpp"
 #include "iop/spu2.hpp"
+#include "ps2/pnach.hpp"
 #include "ipu/ipu.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/disc.hpp"
@@ -345,6 +346,7 @@ void path1_vblank_hand_on();
 
 void vblank() {
     ++g_frames;
+    pnach::latch_frame();  // .pnach toggles take effect atomically here, never mid-sequence (Phase 2 M3.3)
     crash::test_poll(crash::Thread::Game);
     // Offline EE cache preparation: capture only explicitly requested frames.
     // Disabled for normal runs; the filenames retain the frame and address so
@@ -1434,7 +1436,12 @@ void read_switches() {
     kernel::g_trace_irq = std::getenv("PS2_TRACE_INTC") != nullptr;  // PS2_TRACE_INTC=1: the interrupt trace
     read_dispatch_switches();                                          // PS2_INTERP_RANGE
     gs::gpu::hw::read_switches();                                      // PS2_GPU_HW_MEMLOG
+    if (const std::string v = os::env("PS2_PNACH_MASK"); !v.empty())   // hex bitmask of enabled .pnach groups
+        pnach::g_desired_mask = static_cast<std::uint32_t>(std::strtoul(v.c_str(), nullptr, 16));
 }
+
+void set_pnach_enabled(unsigned bit, bool on) { pnach::set_enabled(bit, on); }
+std::uint32_t pnach_mask() { return pnach::g_desired_mask; }
 void init_graphics() { gs::init(); }
 void start_render_thread() { gs::start_thread(); }
 void start_vu_thread() {

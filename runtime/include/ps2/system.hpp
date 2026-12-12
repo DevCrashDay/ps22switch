@@ -174,6 +174,10 @@ bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uin
 bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
 bool load_patches(const std::string &path);
+// Dual-path .pnach toggles (Phase 2 M3.3): desired state for menu/config; takes effect at the next
+// guest frame latch (see ps2/pnach.hpp). Bits match the groups eerecomp emitted for the game.
+void set_pnach_enabled(unsigned bit, bool on);
+std::uint32_t pnach_mask();
 double gpu_busy_ms();
 void browser_yield();
 std::uint64_t frames_run();

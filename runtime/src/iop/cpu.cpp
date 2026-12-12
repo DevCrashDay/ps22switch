@@ -1,4 +1,5 @@
 #include "iop.hpp"
+#include "ioprecomp.hpp"
 #include "kernel.hpp"
 
 #include <cstdio>
@@ -254,6 +255,10 @@ inline bool block_valid(std::uint32_t at) {
 // the next one and the budget live in locals; they are written back to the Cpu before every call that could look at them or change
 // them (system call, HLE function, COP0 status, hardware load or store, a fault) and read back after it, and on every way out.
 void execute(Cpu &c, std::int64_t &budget_out) {
+    // Statically lifted modules first (Phase 2 M3.2): a hash/base-verified module consumes the slice itself;
+    // refusal (relocation shift, tampered bytes, uncovered instruction) runs the interpreter below, counted
+    // in iop::interpreted_calls(). With nothing registered this is one empty-vector check.
+    if (try_ioprecomp(c, budget_out)) return;
     static const bool probing = load_probes();
     // PS2_IOP_BLOCKS=0: every instruction one by one, as before the blocks (to compare); PS2_IOP_PROBE needs that too
     static const bool blocks = !probing && !(std::getenv("PS2_IOP_BLOCKS") && std::getenv("PS2_IOP_BLOCKS")[0] == '0');

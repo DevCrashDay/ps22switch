@@ -240,6 +240,13 @@ private:
 // queue in between and it is the same chip output, written here.
 WavFile g_chip_wav, g_out_wav;
 
+// Execution-mode telemetry (Phase 2 M3.4): under title takeover the process core mask is 0x7, so the
+// core-3 worker is normally never created and mixing runs inline. These counters + the startup log in
+// spu_worker_ready() say which mode actually ran; "Core 3 clean" may only be reported when worker > 0.
+std::atomic<std::uint64_t> g_spu_ticks_inline{0}, g_spu_ticks_worker{0}, g_spu_starved{0}, g_spu_watchdog_trips{0};
+int g_spu_mode_core = -1;             // requested worker core, -1 = inline mixing
+std::uint64_t g_spu_proc_mask = 0;    // process core mask as queried on Switch (0 = PC build / not queried)
+
 #ifdef __SWITCH__
 std::atomic<std::uint32_t> g_spu_state{0};  // 0 = idle, 1 = mixing on worker
 bool g_spu_irq_pending = false;
@@ -740,6 +747,11 @@ void note_batch(const std::int32_t (&peak_pre)[2], std::int32_t peak_out) {
 }
 
 void tick_mix(std::uint64_t tick_at) {
+#ifdef __SWITCH__
+    if (g_in_spu_worker.load(std::memory_order_relaxed)) g_spu_ticks_worker.fetch_add(1, std::memory_order_relaxed);
+    else
+#endif
+        g_spu_ticks_inline.fetch_add(1, std::memory_order_relaxed);
     const cost::Timer time_it(cost::kSpuTick);
     static std::int16_t out[kBatch * 2];
     static std::int32_t sum[2][kBatch][2], wet[2][kBatch][2], echo[2][kBatch][2];
@@ -866,7 +878,13 @@ bool spu_worker_ready() {
         // waited on it at each SPU2 access (Tekken 4 Practice: about 3 ms a frame, 47-48.7 fps; mixed inline 52.3-54.5).
         cfg.core = (cfg.mask & (1ull << 3)) ? 3 : -1;
         if (const char *v = std::getenv("PS2_SPU_CORE")) cfg.core = std::atoi(v);
-        if (cfg.core < 0) return false;
+        g_spu_proc_mask = cfg.mask;
+        g_spu_mode_core = cfg.core;
+        if (cfg.core < 0) {
+            std::fprintf(stderr, "[spu2] process core mask 0x%llx: core 3 not granted, mixing inline on the emulation thread (cores 0-2)\n",
+                         static_cast<unsigned long long>(cfg.mask));
+            return false;
+        }
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 256u << 10);
@@ -874,6 +892,9 @@ bool spu_worker_ready() {
         const bool ok = pthread_create(&th, &attr, spu_worker_main, &cfg) == 0;
         pthread_attr_destroy(&attr);
         if (ok) pthread_detach(th);
+        std::fprintf(stderr, "[spu2] process core mask 0x%llx: audio worker %s (requested core %d)\n",
+                     static_cast<unsigned long long>(cfg.mask), ok ? "created" : "FAILED to create, mixing inline", cfg.core);
+        if (!ok) g_spu_mode_core = -1;
         return ok;
     }();
     return started;
@@ -910,6 +931,7 @@ void tick() {
         }();
         const std::uint64_t last = g_spu_last_done_ns.load(std::memory_order_acquire);
         if (kWatchdogNs && last && spu_watch_now_ns() - last > kWatchdogNs) {
+            g_spu_watchdog_trips.fetch_add(1, std::memory_order_relaxed);
             g_spu_fallback.store(true, std::memory_order_release);
             svcSignalToAddress(&g_spu_state, 0 /* Signal */, 0, -1);  // wake the worker so it migrates off core 3 and exits
             std::fprintf(stderr, "[spu2] core 3 watchdog: audio worker silent for %.2f s, migrating mixing to cores 0-2 (inline)\n",
@@ -928,6 +950,10 @@ void tick() {
     g_last_tick = kernel::now();
     feed_input(0);
     feed_input(1);
+    // Input starvation (Phase 2 M3.4): a core still holds queued transfers but fed less than one batch
+    // of frames this tick -- the mixer is about to run short. Counted once per such core per tick.
+    for (int c = 0; c < 2; ++c)
+        if (!g_cores[c].transfers.empty() && g_cores[c].input_count < kBatch) g_spu_starved.fetch_add(1, std::memory_order_relaxed);
     const std::uint64_t now_tick = g_next_tick;
     g_next_tick += kBatch * kCyclesPerSample;
     kernel::schedule(g_next_tick, kernel::Job{kernel::kJobSpuTick});
@@ -1436,7 +1462,15 @@ std::string summary() {
     const auto sum2w = [](const std::uint64_t (&a)[2]) { return a[0] + a[1]; };
     const std::uint64_t batches = t.batches.load(kRelaxed);
     std::string out;
-    if (!batches) return "    the game has not used the sound chip yet (no sound batch has been made since the runner started)\n";
+    {
+        char mode_buf[64];
+        std::snprintf(mode_buf, sizeof mode_buf, g_spu_mode_core >= 0 ? "worker on core %d" : "inline", g_spu_mode_core);
+        out += text("    mixing:          %s (process core mask 0x%llx); ticks since start inline %llu, worker %llu; watchdog trips %llu; input-starved ticks %llu\n",
+                    mode_buf, static_cast<unsigned long long>(g_spu_proc_mask),
+                    static_cast<unsigned long long>(g_spu_ticks_inline.load(kRelaxed)), static_cast<unsigned long long>(g_spu_ticks_worker.load(kRelaxed)),
+                    static_cast<unsigned long long>(g_spu_watchdog_trips.load(kRelaxed)), static_cast<unsigned long long>(g_spu_starved.load(kRelaxed)));
+    }
+    if (!batches) return out + "    the game has not used the sound chip yet (no sound batch has been made since the runner started)\n";
 
     out += text("    sound chip:      running, %llu batches made since start, the last one %s\n", static_cast<unsigned long long>(batches), ago(t.last_batch.load(kRelaxed), now).c_str());
     out += "    (\"last 5 s\" below = the last 4 to 5 seconds of the game's own time)\n";
