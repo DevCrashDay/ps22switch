@@ -7,28 +7,35 @@ optional `<start> <name>` sidecar. Manifest-proved starts are seeded as entry
 points and promoted to `Program::functions`; `eerecomp` with
 `PS2_RECOMP_FUNCTION_STARTS=1|2` then cuts C++ functions at them.
 
-## Required stack (not installed on the Phase 1/2 dev machine as of 2026-12-12)
+## Verified stack (installed and run 2026-12-12)
 
-- Ghidra **12.2** with JDK 21 (64-bit); put `analyzeHeadless` on PATH or call it by path.
-- **ghidra-emotionengine-reloaded v2.1.39** (MIPS R5900 / Emotion Engine language),
-  **ghidra-ps2sdk** and **renderware3-flirt** extensions installed for FLIRT/BSim matching.
+- Ghidra **12.2** (`ghidra_12.2_PUBLIC_20261016.zip`, sha256
+  `2c2cd776db3c1f6a097ba418922378ac3649cadd5e844a6f5f088ae628a7be67`) with
+  Temurin **JDK 21** (the machine's JDK 25 is not used; set `JAVA_HOME` to the 21 install).
+- **ghidra-emotionengine-reloaded v2.1.39** for Ghidra 12.2
+  (`ghidra_12.2_PUBLIC_20261029_ghidra-emotionengine-reloaded.zip`, sha256
+  `68a5657c54252ebd6075ebeb26d7bdec1881d18da4d053f62d9a040cb1de70c6`), unzipped into
+  `<ghidra>/Ghidra/Extensions/`. Language id: `r5900:LE:32:default`.
+- Not obtained: **ghidra-ps2sdk** (abelbriggs1) — its GitHub releases page 404s as of
+  2026-12-12, so no FLIRT Sony-SDK signatures are applied; the names sidecar therefore
+  carries only the EE extension's own stub names (65 non-default names on Tekken 5, no
+  memcpy/memset). CRT hook addresses for retail titles remain blocked on that data.
 
-## Headless invocation
+## Headless invocation (proven on Tekken 5 SLUS_210.59)
 
 ```
+set JAVA_HOME=<jdk21>
 analyzeHeadless <projectdir> <project> -import <game-elf> \
+  -processor r5900:LE:32:default \
+  -scriptPath tools/ghidra \
   -postScript ExportPS2Functions.java <out>/functions.txt <out>/functions.names.txt \
   -deleteProject
 ```
 
-FLIRT/BSim naming happens during the import analysis; the script only reads the
-resulting function list, so any pre-analysed project works too.
+Result on Tekken 5: 841 functions exported; `eerecomp --functions` accepts all 841
+ends (functions 664 -> 957 with manifest promotion, +232 instructions reached vs the
+heuristic-only analysis). Output manifests live next to the game as
+`games/<title>/functions.txt` (+ `.names.txt`), like `entries.txt` (gitignored).
 
-## Status
-
-The script is adapted from PS2Recomp's `ExportPS2Functions.java` (same FunctionManager
-API usage, stripped down to ranges + names). It has **not been run on this machine**:
-no Ghidra install was found (`analyzeHeadless`/`ghidraRun` absent from PATH, nothing
-under `C:\` or `C:\dev`). Until it is installed and run, `tools/export_ps2_functions.py`
-feeds the same schema from ELF FUNC symbols. Do not treat the Java script as verified
-until a headless run on a real PS2 ELF produces a manifest `eerecomp` accepts.
+`tools/export_ps2_functions.py` feeds the same schema from ELF FUNC symbols for
+symbolled ELFs without Ghidra.

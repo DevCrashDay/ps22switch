@@ -501,6 +501,15 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   restored to Phase 1 gate state (Tekken-5.nro f6addaea..., launch 2850647e..., staging folders
   removed, hashes verified). Phase 2 as written ends at the Milestone 3 heading (phase2.md:71):
   M3/M4 scope is undefined in the plan -- flagged to the user, not invented.
+- M1.1 stack verified (2026-12-12): Ghidra 12.2 + Temurin JDK 21 +
+  ghidra-emotionengine-reloaded v2.1.39 installed under the temp toolchain dir; headless import
+  of Tekken 5's ELF with `ExportPS2Functions.java` produced 841 functions, all 841 ends accepted
+  by `eerecomp --functions` (functions 664 -> 957, +232 instructions reached). Manifests live at
+  `games/Tekken-5/functions.txt` (+names sidecar, gitignored like entries.txt). Recipe and hashes
+  in `tools/ghidra/README.md`. Still blocked: FLIRT Sony-SDK signatures (ghidra-ps2sdk releases
+  page 404s) -- names sidecar has 65 EE-stub names but no memcpy/memset, so M1.5 retail CRT hook
+  addresses and a one-title A/B remain blocked on that data source. M3/M4 text still missing from
+  phase2.md (ends line 71) -- user input needed before any M3+ work.
 - 2026-12-12 (canary #17, M2.6 start): re-read state (HEAD `9bb7a37`), git verified — zero
   `games/*/gen/*.cpp` edits, clean tree. M2.6 plan: recreate the HW suite batch driver
   (starred-tile staging in one reused folder for deterministic hbmenu navigation), run all 55
