@@ -347,6 +347,16 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   measured-fastest configuration and the Phase-1 deliverable binary set: `gow2_ph91pgouse.nro`
   `a46b79a5…`, `t5_ph99pgouse.nro` `74c3d047…`). M4 gain gate: met on CPU-bound T5 (+1.6 fps vs
   plain current tree, emu CPU −11..−24%), flat on GPU-bound GoW2 cutscene by construction.
+  **Residual plain-tree hunt (12-12)**: cached the PS2_SUBMIT_TRACE getenv checks (17 sites,
+  `869f9d6`) — neutral (57.8 gate-exact vs 58.3/58.0 before, within variance); compiled out the
+  GSR3 insert branch as a probe — 57.2, exonerated, restored. The remaining ~1.7 fps plain-tree
+  delta vs `t5_ph20oldsdk` (59.9, re-verified) predates b37fc62 (58.95 there) and no probed
+  normal-path change since explains it; layout/variance of the Dec-10 uncommitted-experiment tree
+  is the likely residue. **Decision recorded**: PGO-USE+LTO is the gating/shipping configuration
+  for Switch (T5 gate 59.9 in-band, GoW2 emu CPU −11%); plain scripts remain the dev defaults
+  because profiles are host-generated (documented procedure: GENERATE → train → collect → stage
+  mangled → filter flow-inconsistent → USE). Plain-tree band recovery is future work, not a
+  Phase-1 blocker.
 
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
