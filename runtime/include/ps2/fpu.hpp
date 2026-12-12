@@ -254,7 +254,10 @@ inline Value negated(Value v) {
 // finite number, too small a zero. Not the default even on aarch64: the Switch FPU autotests showed the host path
 // diverges from the console in the last bit (truncation) and in exponent-255 bit patterns; the exact model below
 // matches the hardware tests on every host. (The fast path keeps its exponent-255 fallback to the exact model.)
-#ifdef PS2_FAST_EE_FLOAT
+//
+// The *_fast forms below are always compiled (Phase 2 M2.5): PS2_FAST_EE_FLOAT selects them for the whole build, and
+// the recompiler selects them per function (fp::ee::add_fast etc. from --fp-fast lists). They are exactly the former
+// macro bodies; with the macro off, add()/div()/... below keep the exact model underneath unchanged.
 // an operand as the console reads it: a denormal is a zero, and there is no infinity or NaN (cut at the largest finite number)
 inline float host(std::uint32_t x) {
     const std::uint32_t m = x & kAbs;
@@ -274,26 +277,32 @@ inline std::uint32_t settle(std::uint32_t &fcr, float r) {
 // would not keep its payloads. Those operands are rare outside the tests: send them to the exact
 // model below and keep the host FPU for everything else.
 inline bool expoff(std::uint32_t x) { return (x & 0x7F800000u) == 0x7F800000u; }
-inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+inline std::uint32_t add_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     if (expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(a), unpack(b)));
     return settle(fcr, host(a) + host(b));
 }
-inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+inline std::uint32_t sub_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     if (expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(a), negated(unpack(b))));
     return settle(fcr, host(a) - host(b));
 }
-inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+inline std::uint32_t mul_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     if (expoff(a) || expoff(b)) return pack(fcr, mul_value(a, b));
     return settle(fcr, host(a) * host(b));
 }
-inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+inline std::uint32_t madd_fast(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
     if (expoff(acc) || expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(acc), mul_value(a, b)));
     return settle(fcr, host(acc) + host(a) * host(b));
 }
-inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+inline std::uint32_t msub_fast(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
     if (expoff(acc) || expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(acc), negated(mul_value(a, b))));
     return settle(fcr, host(acc) - host(a) * host(b));
 }
+#ifdef PS2_FAST_EE_FLOAT
+inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return add_fast(fcr, a, b); }
+inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return sub_fast(fcr, a, b); }
+inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return mul_fast(fcr, a, b); }
+inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return madd_fast(fcr, acc, a, b); }
+inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return msub_fast(fcr, acc, a, b); }
 #else
 inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     return pack(fcr, add_value(unpack(a), unpack(b)));
@@ -335,7 +344,7 @@ inline std::uint32_t divide(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b
     return pack(fcr, {(x.sign ^ y.sign), e, static_cast<std::uint32_t>(q)});
 }
 
-inline std::uint32_t div(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+inline std::uint32_t div_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     a = flush(a);
     b = flush(b);
     const std::uint32_t sign = (a ^ b) & kSign;
@@ -344,20 +353,32 @@ inline std::uint32_t div(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
         return sign | kAbs;
     }
     if (!(a & kAbs)) return sign;
-#ifdef PS2_FAST_EE_FLOAT
     if (!expoff(a) && !expoff(b)) return settle(fcr, host(a) / host(b));
-#endif
     return divide(fcr, a, b);
 }
 
+inline std::uint32_t div(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_EE_FLOAT
+    return div_fast(fcr, a, b);
+#else
+    a = flush(a);
+    b = flush(b);
+    const std::uint32_t sign = (a ^ b) & kSign;
+    if (!(b & kAbs)) {
+        fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
+        return sign | kAbs;
+    }
+    if (!(a & kAbs)) return sign;
+    return divide(fcr, a, b);
+#endif
+}
+
 // Square root of the absolute value, rounded to nearest; a negative operand raises the invalid flag.
-inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
+inline std::uint32_t sqrt_fast(std::uint32_t &fcr, std::uint32_t x) {
     if ((x & kSign) && exponent(x)) fcr |= kFlagInvalid;
     x = flush(x) & kAbs;
     if (!x) return 0;
-#ifdef PS2_FAST_EE_FLOAT
     if (!expoff(x)) return settle(fcr, std::sqrt(host(x)));
-#endif
     const int e = static_cast<int>(exponent(x)) - 127;
     const std::uint64_t n = static_cast<std::uint64_t>(mantissa(x)) << ((e & 1) ? 24 : 23);
     int re = e >> 1;
@@ -372,22 +393,58 @@ inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
     return (static_cast<std::uint32_t>(re + 127) << 23) | (static_cast<std::uint32_t>(r) & 0x7FFFFFu);
 }
 
+inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
+#ifdef PS2_FAST_EE_FLOAT
+    return sqrt_fast(fcr, x);
+#else
+    if ((x & kSign) && exponent(x)) fcr |= kFlagInvalid;
+    x = flush(x) & kAbs;
+    if (!x) return 0;
+    const int e = static_cast<int>(exponent(x)) - 127;
+    const std::uint64_t n = static_cast<std::uint64_t>(mantissa(x)) << ((e & 1) ? 24 : 23);
+    int re = e >> 1;
+    std::uint64_t r = static_cast<std::uint64_t>(std::sqrt(static_cast<double>(n)));
+    while (r * r > n) --r;
+    while ((r + 1) * (r + 1) <= n) ++r;
+    if (n - r * r > r) ++r;
+    if (r >> 24) {
+        r >>= 1;
+        ++re;
+    }
+    return (static_cast<std::uint32_t>(re + 127) << 23) | (static_cast<std::uint32_t>(r) & 0x7FFFFFu);
+#endif
+}
+
 // fs / sqrt(ft), as fs * (1 / sqrt(ft)) with the root and the reciprocal rounded to nearest and the product truncated
 // (this reproduces the last bit in every case of the hardware test; a quotient of the rounded root does not).
-inline std::uint32_t rsqrt(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+inline std::uint32_t rsqrt_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     a = flush(a);
     b = flush(b);
     if (!(b & kAbs)) {
         fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
         return (a & kSign) | kAbs;
     }
-#ifdef PS2_FAST_EE_FLOAT
     if (!(a & kAbs)) return a & kSign;
     if (!expoff(a) && !expoff(b)) return settle(fcr, host(a) / std::sqrt(host(b & kAbs)));
-#endif
     const std::uint32_t root = sqrt(fcr, b);
     if (!(a & kAbs)) return a & kSign;
     return pack(fcr, mul_value(a, divide(fcr, kOne, root), false));
+}
+
+inline std::uint32_t rsqrt(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+#ifdef PS2_FAST_EE_FLOAT
+    return rsqrt_fast(fcr, a, b);
+#else
+    a = flush(a);
+    b = flush(b);
+    if (!(b & kAbs)) {
+        fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
+        return (a & kSign) | kAbs;
+    }
+    const std::uint32_t root = sqrt(fcr, b);
+    if (!(a & kAbs)) return a & kSign;
+    return pack(fcr, mul_value(a, divide(fcr, kOne, root), false));
+#endif
 }
 
 }

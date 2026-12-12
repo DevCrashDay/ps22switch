@@ -32,6 +32,10 @@ struct CodegenOptions {
     // (retail ELFs are stripped, so symbol names alone do not reach them). Symbol names in the ELF are used as a
     // fallback when no hooks entry names the address.
     std::map<std::uint32_t, std::string> crt_hooks;
+    // EE functions whose FPU arithmetic uses the fast host path (fp::ee::*_fast, Phase 2 M2.5 Tier 1) instead of the
+    // exact model: guest function start addresses (from --fp-fast; function ends come from Program::function_ends when
+    // a functions.txt manifest named them, else the next listed start / next entry bounds the range -- conservative).
+    std::set<std::uint32_t> fp_fast;
     // Not 0: the translation becomes a loadable library of the runner (runtime/src/ee_live.cpp) and table.cpp exports its
     // ps2_ee_live_stamp() and ps2_ee_live_init() instead of register_generated_code().
     std::uint64_t live_stamp = 0;

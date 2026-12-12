@@ -468,6 +468,25 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   overflow/NaN is the known triace class, excluded by construction); -0.0 excluded (MIN/MAX
   signed-zero selection genuinely differs interp vs compiled — hardware arbiter unprobed,
   recorded here); exit mac/status compared behaviorally via the probe program, not raw bits.
+- M2.5 FP tiers (2026-12-12, opt-in): `scripts/gameindex_tiers.py` parses PCSX2 GameIndex.yaml
+  (stdlib subset parser) into per-title tiers (semantics verified against PCSX2 Docs/GameIndex.md:
+  eeClamp 0=off,1=normal,2=extra+sign,3=full; vuClamp 0=off,1=normal,2=extra,3=extra+sign;
+  round 0=RN,1=-inf,2=+inf,3=chop). Real entries: Tekken 5 (SLUS-21059) eeClampMode 2 -> EE tier1;
+  God of War II (SCES-54206) sets no clamp modes -> EE tier2 (exact, current default) / VU tier1.
+  Mapping onto this codebase: EE tier1 = fp::ee::*_fast (host float + settle clamps on operands and
+  results -- now always compiled in fpu.hpp, macro PS2_FAST_EE_FLOAT delegates to them; a raw
+  no-settle Tier0 is deliberately not offered because Inf/NaN bit patterns would leak into
+  guest-visible registers the console model keeps finite); EE tier2 = exact model (default).
+  VU tier0 = PS2_FAST_VU_FLOAT build flag (global, unchanged), tier1 = default clamped compiled VU.
+  Round modes other than chop are reported but not implemented (exact models are chop-only).
+  Per-function EE selection: `eerecomp --fp-fast <file>` (function start addresses; ends from
+  functions.txt manifests when present, else next listed start/next entry bounds the range).
+  Gates: `ps2fptest` PASS (1M dyadic ops exact==fast; overflow/expoff classes asserted as
+  documented), `tests/codegen_fp_tiers.py` PASS, `tests/gameindex_tiers.py` PASS, EE FPU
+  autotests (arithmetic/convert/muldiv) PASS after the fpu.hpp refactor. Switch A/B deferred:
+  no validated per-function address list exists for a retail title yet (needs Ghidra
+  functions.txt); title-level Tier1 for T5 equals the global PS2_FAST_EE_FLOAT already measured
+  in Phase 1 (cutscene-neutral, NaN autotests fail by design).
 - M2.1 VU recipes (2026-12-12): `scripts/export_vu_recipes.py` emits `vu0.txt`/`vu1.txt`
   (`<key> <entryPC> <sha256> <size> <source>`, sorted, clean-room) from the recordings the
   runtime writes during explore (`PS2_VU_RECORD`/`PS2_VU0_RECORD` in `vu_micro.cpp`:

@@ -218,9 +218,13 @@ if(NOT EMSCRIPTEN)
     # Native guest-CRT overrides (crt_overrides.cpp) against guest RAM/mirrors/scratchpad: ninja ps2crttest
     add_executable(ps2crttest EXCLUDE_FROM_ALL tests/crt_overrides.cpp)
     target_link_libraries(ps2crttest PRIVATE ps2runtime)
+    # EE FPU tiers: exact model vs fast host path agreement classes: ninja ps2fptest
+    add_executable(ps2fptest EXCLUDE_FROM_ALL tests/fp_tiers.cpp)
+    target_link_libraries(ps2fptest PRIVATE ps2runtime)
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
         target_link_libraries(ps2crttest PRIVATE synchronization)
+        target_link_libraries(ps2fptest PRIVATE synchronization)
     endif()
 endif()
 if(NOT EMSCRIPTEN)

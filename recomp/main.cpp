@@ -173,7 +173,7 @@ std::map<std::uint32_t, Toggle> read_toggles(const std::string &path) {
 }
 
 int usage() {
-    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--functions file] [--crt-hooks file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
+    std::fprintf(stderr, "usage: eerecomp <elf> [--entries file] [--functions file] [--crt-hooks file] [--fp-fast file] [--modules dir] [--overlays dir] [--programs dir] [--probes file] [--toggles file] [--out dir] [--stats]\n");
     std::fprintf(stderr, "       eerecomp --live-image <captured.bin> --base <hex> --stamp <hex> --out <dir> [--entry <hex>]... [--expect-name <base_crc>] [--dense-checks]\n");
     return 2;
 }
@@ -251,13 +251,14 @@ int main(int argc, char **argv) {
             return 1;
         }
     }
-    std::string elf_path = argv[1], entries_path, functions_path, crt_hooks_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir;
+    std::string elf_path = argv[1], entries_path, functions_path, crt_hooks_path, fp_fast_path, out, probes_path, toggles_path, modules_dir, overlays_dir, programs_dir;
     bool stats = false;
     for (int i = 2; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--entries" && i + 1 < argc) entries_path = argv[++i];
         else if (arg == "--functions" && i + 1 < argc) functions_path = argv[++i];
         else if (arg == "--crt-hooks" && i + 1 < argc) crt_hooks_path = argv[++i];
+        else if (arg == "--fp-fast" && i + 1 < argc) fp_fast_path = argv[++i];
         else if (arg == "--stats") stats = true;
         else if (arg == "--out" && i + 1 < argc) out = argv[++i];
         else if (arg == "--probes" && i + 1 < argc) probes_path = argv[++i];
@@ -434,6 +435,8 @@ int main(int argc, char **argv) {
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
             if (!toggles_path.empty()) options.toggles = read_toggles(toggles_path);
             if (!crt_hooks_path.empty()) options.crt_hooks = read_crt_hooks(crt_hooks_path);
+            if (!fp_fast_path.empty())
+                for (std::uint32_t a : read_entries(fp_fast_path).main) options.fp_fast.insert(a);
             generate(translations, options);
         }
     } catch (const std::exception &error) {

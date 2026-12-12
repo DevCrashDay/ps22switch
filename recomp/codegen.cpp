@@ -1259,22 +1259,22 @@ private:
         case Mtc1: line(std::format("{} = {};", f(i.fs()), w(rt))); break;
         case Cfc1: set_w(rt, std::format("cfc1(c, {}u)", i.fs())); break;
         case Ctc1: line(std::format("ctc1(c, {}u, {});", i.fs(), w(rt))); break;
-        case AddS: line(std::format("{} = fp::ee::add(c.fcr31, {}, {});", f(i.fd()), f(i.fs()), f(i.ft()))); break;
-        case SubS: line(std::format("{} = fp::ee::sub(c.fcr31, {}, {});", f(i.fd()), f(i.fs()), f(i.ft()))); break;
-        case MulS: line(std::format("{} = fp::ee::mul(c.fcr31, {}, {});", f(i.fd()), f(i.fs()), f(i.ft()))); break;
-        case DivS: line(std::format("{} = fp::ee::div(c.fcr31, {}, {});", f(i.fd()), f(i.fs()), f(i.ft()))); break;
-        case SqrtS: line(std::format("{} = fp::ee::sqrt(c.fcr31, {});", f(i.fd()), f(i.ft()))); break;
+        case AddS: line(std::format("{} = fp::ee::{}(c.fcr31, {}, {});", f(i.fd()), ee_op("add", "add_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case SubS: line(std::format("{} = fp::ee::{}(c.fcr31, {}, {});", f(i.fd()), ee_op("sub", "sub_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case MulS: line(std::format("{} = fp::ee::{}(c.fcr31, {}, {});", f(i.fd()), ee_op("mul", "mul_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case DivS: line(std::format("{} = fp::ee::{}(c.fcr31, {}, {});", f(i.fd()), ee_op("div", "div_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case SqrtS: line(std::format("{} = fp::ee::{}(c.fcr31, {});", f(i.fd()), ee_op("sqrt", "sqrt_fast", i.pc), f(i.ft()))); break;
         case AbsS: line(std::format("{} = {} & fp::kAbs;", f(i.fd()), f(i.fs()))); break;
         case MovS: line(std::format("{} = {};", f(i.fd()), f(i.fs()))); break;
         case NegS: line(std::format("{} = {} ^ fp::kSign;", f(i.fd()), f(i.fs()))); break;
-        case RsqrtS: line(std::format("{} = fp::ee::rsqrt(c.fcr31, {}, {});", f(i.fd()), f(i.fs()), f(i.ft()))); break;
-        case AddaS: line(std::format("c.facc = fp::ee::add(c.fcr31, {}, {});", f(i.fs()), f(i.ft()))); break;
-        case SubaS: line(std::format("c.facc = fp::ee::sub(c.fcr31, {}, {});", f(i.fs()), f(i.ft()))); break;
-        case MulaS: line(std::format("c.facc = fp::ee::mul(c.fcr31, {}, {});", f(i.fs()), f(i.ft()))); break;
-        case MaddS: line(std::format("{} = fp::ee::madd(c.fcr31, c.facc, {}, {});", f(i.fd()), f(i.fs()), f(i.ft()))); break;
-        case MsubS: line(std::format("{} = fp::ee::msub(c.fcr31, c.facc, {}, {});", f(i.fd()), f(i.fs()), f(i.ft()))); break;
-        case MaddaS: line(std::format("c.facc = fp::ee::madd(c.fcr31, c.facc, {}, {});", f(i.fs()), f(i.ft()))); break;
-        case MsubaS: line(std::format("c.facc = fp::ee::msub(c.fcr31, c.facc, {}, {});", f(i.fs()), f(i.ft()))); break;
+        case RsqrtS: line(std::format("{} = fp::ee::{}(c.fcr31, {}, {});", f(i.fd()), ee_op("rsqrt", "rsqrt_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case AddaS: line(std::format("c.facc = fp::ee::{}(c.fcr31, {}, {});", ee_op("add", "add_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case SubaS: line(std::format("c.facc = fp::ee::{}(c.fcr31, {}, {});", ee_op("sub", "sub_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case MulaS: line(std::format("c.facc = fp::ee::{}(c.fcr31, {}, {});", ee_op("mul", "mul_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case MaddS: line(std::format("{} = fp::ee::{}(c.fcr31, c.facc, {}, {});", f(i.fd()), ee_op("madd", "madd_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case MsubS: line(std::format("{} = fp::ee::{}(c.fcr31, c.facc, {}, {});", f(i.fd()), ee_op("msub", "msub_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case MaddaS: line(std::format("c.facc = fp::ee::{}(c.fcr31, c.facc, {}, {});", ee_op("madd", "madd_fast", i.pc), f(i.fs()), f(i.ft()))); break;
+        case MsubaS: line(std::format("c.facc = fp::ee::{}(c.fcr31, c.facc, {}, {});", ee_op("msub", "msub_fast", i.pc), f(i.fs()), f(i.ft()))); break;
         case CvtWS: line(std::format("{} = fp::cvt_w_s({});", f(i.fd()), f(i.fs()))); break;
         case CvtSW: line(std::format("{} = fp::cvt_s_w({});", f(i.fd()), f(i.fs()))); break;
         case MaxS: line(std::format("{} = fp::max({}, {});", f(i.fd()), f(i.fs()), f(i.ft()))); break;
@@ -1425,6 +1425,24 @@ private:
     const bool direct_ = [] { const char *e = std::getenv("PS2_RECOMP_NO_DIRECT"); return !e || std::string_view(e) != "1"; }();
     const unsigned fn_starts_mode_ = [] { const char *e = std::getenv("PS2_RECOMP_FUNCTION_STARTS"); return e && std::string_view(e) == "1" ? 1u : e && std::string_view(e) == "2" ? 2u : 0u; }();
     const bool crt_ = [] { const char *e = std::getenv("PS2_RECOMP_CRT"); return e && std::string_view(e) == "1"; }();
+    // Phase 2 M2.5 Tier 1 (fast host float with settle clamping) for the listed functions only: pc is in a listed
+    // function when the greatest listed start <= pc has not ended yet -- the end is its manifest end when known, else
+    // the next listed start, else the next entry after it, else the program end. Conservative when ends are unknown.
+    bool fp_fast_at(std::uint32_t pc) const {
+        if (options_.fp_fast.empty()) return false;
+        auto it = options_.fp_fast.upper_bound(pc);
+        if (it == options_.fp_fast.begin()) return false;
+        --it;
+        const std::uint32_t start = *it;
+        std::uint32_t end = p_.end;
+        if (const auto e = p_.function_ends.find(start); e != p_.function_ends.end()) end = std::min(end, e->second);
+        const auto next_listed = std::next(it);
+        if (next_listed != options_.fp_fast.end()) end = std::min(end, *next_listed);
+        const auto next_entry = p_.entries.upper_bound(start);
+        if (next_entry != p_.entries.end()) end = std::min(end, *next_entry);
+        return pc >= start && pc < end;
+    }
+    const char *ee_op(const char *exact, const char *fast, std::uint32_t pc) const { return fp_fast_at(pc) ? fast : exact; }
     std::set<std::uint32_t> callees_;                            // direct calls: the targets of static calls (find_callees)
     std::vector<std::uint32_t> starts_;                          // direct calls: the function starts of the unit being written, sorted
     std::vector<std::pair<std::uint32_t, std::uint32_t>> edges_;  // direct calls: the gotos of the dry run, {from, to}
