@@ -1,6 +1,6 @@
 #include "vurecomp_gen.hpp"
 #include "fp_tiers.hpp"
-#include "sha256.hpp"
+#include "ps2/sha256.hpp"
 
 #include "ps2/os.hpp"
 
@@ -123,7 +123,7 @@ int main(int argc, char **argv) {
                     std::fprintf(stderr, "VU%d recording not in recipe, skipped: %s\n", unit, ps2::os::utf8(e.path()).c_str());
                     continue;
                 }
-                if (recomp::sha256::hex(in.code.data(), bytes) != it->second) {
+                if (ps2::sha256::hex(in.code.data(), bytes) != it->second) {
                     std::fprintf(stderr, "VU%d recording hash mismatch vs recipe, skipped: %s\n", unit, ps2::os::utf8(e.path()).c_str());
                     continue;
                 }
