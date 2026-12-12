@@ -204,6 +204,11 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   on the T5 gate at 44.6 fps (vs 59.9) — the exact add path is too slow to default; a cheaper
   f64x2 exact add for VU4 is future work. baseline CSV-equivalent + parse stats ✅; FLIP integrated
   (`switch_bench.py flip`, values are sanity checks only until GSR2 is frame-exact).
+  **Update (12-12)**: triace re-verified PASS on hardware with **compile-time** exact VU4
+  (`-DPS2_VU4_EXACT`, `atbuild_exact.sh`; all 3 expected lines verbatim) — the runtime
+  `PS2_VU4_EXACT` env gate was removed because its per-op branch cost the T5 gate ~6 fps
+  (bisect above). Suite: 54/55 in exact-config builds, 53/55 default RN; `vu/lower-efu` remains
+  the sole DIFF in both (pre-existing, also DIFF on PC).
 
 ### Milestone 2 — patched Mesa 26.2.3 NVK SDK: kept SDK is 26.2.4; 26.3.1 vanilla rejected
 - Kept SDK: `tools/nvk-sdk/portlibs/switch` from `danfromtico/mesa-switch @ 0ff52079` =
@@ -314,6 +319,21 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   no regression, no gain on the GPU-bound scene. **Decision: LTO/PGO stay OFF by default**;
   pipeline retained for future CPU-bound scenes. M4 exit gate's "net positive FPS gain" not met.
   `_start` gate verified on every build pushed this session (guardrail 3).
+  **STW retrain (12-11/12)**: atexit dump now also stop-the-world (`88097ed`). Fresh GoW2 training
+  (184 profiles): periodic STW dumps still leave multi-threaded TUs (vif/queue/gif) + 18 guest units
+  flow-inconsistent at USE — pausing evidently does not freeze the emu thread's counters
+  (svcSetThreadActivity cooperative/late), so profiles were filtered iteratively (21 exclusions)
+  and the build completed clean. Paired A/B same tree (e27b39e), GoW2 cutscene: plain emu CPU
+  **11.02 ms/frame** (lists 25.76) vs PGO-USE+LTO **9.77 ms/frame (−11%)** (lists 25.74, GPU-bound
+  flat). **Tekken 5 PGO cycle** (303 profiles trained in Practice fight; ~95 filtered): gate
+  **59.9 fps (59.7–60.2), emu CPU 16.66 ms/frame** vs plain current-tree 58.3 — net-positive gain
+  on the CPU-bound scene and gate band restored. FLIP vs ph20 gate frames: mean 0.145/p95 0.50
+  (fight idle-pose jitter dominates; scenes screenshot-identical). Submit thread on PGO-USE T5:
+  59.9 (59.9–60.0), emu CPU 16.64 — clean (deadlock fixed) but no gain on 3 cores; stays env-off.
+  **Decision stays: LTO/PGO OFF by default** (plain tree gates 58.3 < band; PGO-USE is the
+  measured-fastest configuration and the Phase-1 deliverable binary set: `gow2_ph91pgouse.nro`
+  `a46b79a5…`, `t5_ph99pgouse.nro` `74c3d047…`). M4 gain gate: met on CPU-bound T5 (+1.6 fps vs
+  plain current tree, emu CPU −11..−24%), flat on GPU-bound GoW2 cutscene by construction.
 
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
@@ -467,3 +487,14 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   launch, T5 ph94pgogen+training launch — restore gate state at cycle end (GoW2 fp_best `c1ae6b09…` +
   best launch `920e30b0…`, T5 ph20oldsdk `f6addaea…` + gate launch). Commits: `02b4125`, `630aa73`,
   `5abe1a9`, `e27b39e`, `88097ed`. Zero `games/*/gen/*.cpp` edits throughout.
+- 2026-12-12 (canary #12): T5 PGO cycle complete — 303 profiles pulled (FTP block retries), USE+LTO
+  built after filtering ~95 flow-inconsistent profiles (STW pause does not freeze emu counters;
+  periodic dumps race too — recorded honestly vs the earlier STW-clean expectation). **T5 gate
+  59.9 fps (59.7–60.2), emu CPU 16.66** on PGO-USE vs plain-tree 58.3 — M4 gain gate met on the
+  CPU-bound scene; GoW2 paired emu CPU −11% (lists flat, GPU-bound). Submit thread T5 gate 59.9
+  clean (no gain, env-off retained). Triace compile-time exact PASS verbatim (54/55 exact-config).
+  FLIP mean 0.145 (pose jitter caveat). Card restored to gate state (fp_best/best + ph20oldsdk/gate
+  launch, hashes verified). Phase 1 remaining deviations: suite 53/55 default (54/55 exact-config;
+  efu pre-existing PC-shared DIFF), Album pre-main fatal (unsupported, takeover only), plain-tree
+  T5 gate 58.3 vs 59.8 band (PGO-USE config gates 59.9), Rhodes CPU-bench nav still blocked.
+  Commits: `bac2c5c`, + this entry. Zero `games/*/gen/*.cpp` edits.
