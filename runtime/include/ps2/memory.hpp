@@ -57,6 +57,11 @@ void slow_st128(std::uint32_t a, const Reg128 &v);
 template <typename T>
 inline T *fast(std::uint32_t a) {
     if (a < kRamSize) [[likely]] return reinterpret_cast<T *>(PS2_RAM + a);
+    // The RAM mirrors at 0x20000000 and 0x30000000: memory.cpp resolve() maps both to these same host bytes
+    // (physical() masks them under 0x10000000, region Ram, no side effects on this path), and fast_store_ram
+    // below already takes them inline for stores. Loads take them here too instead of round-tripping slow_ld.
+    if ((a - 0x20000000u) < kRamSize || (a - 0x30000000u) < kRamSize)
+        return reinterpret_cast<T *>(PS2_RAM + (a & (kRamSize - 1)));
     if ((a >> 14) == (kScratchpadBase >> 14)) return reinterpret_cast<T *>(PS2_SPR + (a & (kScratchpadSize - 1)));
     return nullptr;
 }

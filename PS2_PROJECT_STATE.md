@@ -409,6 +409,16 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   2.1.39 required, **not installed or run on this machine** — script unverified until a headless
   run happens). `tests/functions_manifest.py` PASS (manifest proves a symbol-less jump target
   under mode 2, exporter output asserted, malformed line rejected).
+- M1.4 mirror loads (2026-12-12): `fast<T>()` in `runtime/include/ps2/memory.hpp` now also takes
+  the 0x20000000/0x30000000 RAM mirror windows inline (same segments `fast_store_ram` takes for
+  stores; `resolve()` maps them to identical host bytes with no side effects). PC autotests
+  (memory-ee-default, cpu-ee-lsu/lsudelay, fpu-arithmetic) PASS. Switch A/B adjacent pairs:
+  mirror 20.37 vs OFF-rerun 20.40 ms/frame emu CPU (neutral; T5 guest is kuseg-dominated and the
+  seg0 first branch is unchanged). Session drift warning: emu CPU for the SAME OFF binary rose
+  16.81 → 20.40 ms over ~50 min of back-to-back gate runs (thermal/sys-clk state) — only adjacent
+  A/B pairs are comparable. Kept: neutral on T5, removes slow-path round trips for mirror-heavy
+  titles (GoW2 film player per `memory.cpp` comment). `$sp` elision / `.rodata` folding deferred
+  (need differential tests; no frame/const tracking exists).
 
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
