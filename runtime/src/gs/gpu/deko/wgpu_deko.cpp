@@ -26,6 +26,7 @@
 #include <webgpu/wgpu.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cerrno>
 #include <cstdio>
@@ -46,6 +47,19 @@ std::recursive_mutex g_lock;
 // (Holder tracking that briefly lived here found the 3.3 deadlock: a stray file-scope lock_guard on
 // g_lock, removed below at the bind-group helpers. Plain lock_guards restored after measurement showed
 // the tracking wrapper itself cost frames in the Tekken 5 gate.)
+
+// PS2_SUBMIT_TRACE, cached: the subtrace checks below run on every queue write/encoder call (thousands
+// a frame on the drawing thread), and libnx getenv scans the environment each time — measured as part
+// of the plain-tree T5 gate residual (58.3 vs 59.9, 2026-12-12). Relaxed atomic, initialized once.
+bool submit_trace_on() {
+    static std::atomic<int> cached{-1};
+    int v = cached.load(std::memory_order_relaxed);
+    if (v < 0) {
+        v = std::getenv("PS2_SUBMIT_TRACE") ? 1 : 0;
+        cached.store(v, std::memory_order_relaxed);
+    }
+    return v != 0;
+}
 
 WGPUStringView text(const char *s) { return WGPUStringView{s, std::strlen(s)}; }
 
@@ -595,9 +609,9 @@ void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, std::uint64_t offs
             std::fclose(f);
         }
     };
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace("[qw] entry\n");
+    if (submit_trace_on()) subtrace("[qw] entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace("[qw] locked\n");
+    if (submit_trace_on()) subtrace("[qw] locked\n");
     if (!queue || !buffer || !data || !size) return;
     if (offset + size > buffer->size) {
         queue->device->error("queue write past the end of a buffer");
@@ -627,10 +641,10 @@ void wgpuQueueWriteBuffer(WGPUQueue queue, WGPUBuffer buffer, std::uint64_t offs
         d->error("no memory for a queue write");
         return;
     }
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace("[qw] memcpy\n");
+    if (submit_trace_on()) subtrace("[qw] memcpy\n");
     std::memcpy(from->cpu + from_offset, data, size);
     d->writes.push_back({std::move(from), buffer->memory, from_offset, static_cast<std::uint32_t>(offset), static_cast<std::uint32_t>(size)});
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace("[qw] done\n");
+    if (submit_trace_on()) subtrace("[qw] done\n");
     queue->device->gpu.note_cpu_write();
 }
 
@@ -1144,9 +1158,9 @@ WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice d, WGPUCommandEncod
             std::fclose(f);
         }
     };
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_e("create entry\n");
+    if (submit_trace_on()) subtrace_e("create entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_e("create locked\n");
+    if (submit_trace_on()) subtrace_e("create locked\n");
     trace("create command encoder");
     auto *e = new WGPUCommandEncoderImpl;
     e->device = d;
@@ -1184,7 +1198,7 @@ WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice d, WGPUCommandEncod
     dkCmdBufBindSamplerDescriptorSet(e->commands, d->descriptors->gpu + kImages * sizeof(DkImageDescriptor), kSamplers);
     dkCmdBufBarrier(e->commands, DkBarrier_None, DkInvalidateFlags_Descriptors);
     stage("encoder: recording can start");
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_e("create done\n");
+    if (submit_trace_on()) subtrace_e("create done\n");
     return e;
 }
 
@@ -1470,9 +1484,9 @@ WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder e, WGPUCommandBuff
             std::fclose(f);
         }
     };
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_f("finish entry\n");
+    if (submit_trace_on()) subtrace_f("finish entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_f("finish locked\n");
+    if (submit_trace_on()) subtrace_f("finish locked\n");
     if (!e) return nullptr;
     auto *c = new WGPUCommandBufferImpl;
     c->memory = e->memory;
@@ -1493,9 +1507,9 @@ void wgpuQueueSubmit(WGPUQueue queue, std::size_t count, WGPUCommandBuffer const
             std::fclose(f);
         }
     };
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace2("submit entry\n");
+    if (submit_trace_on()) subtrace2("submit entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace2("submit locked\n");
+    if (submit_trace_on()) subtrace2("submit locked\n");
     trace("submit %zu command buffers", static_cast<std::size_t>(count));
     if (!queue || !count) return;
     WGPUDeviceImpl *d = queue->device;
@@ -1539,9 +1553,9 @@ void wgpuQueueSubmit(WGPUQueue queue, std::size_t count, WGPUCommandBuffer const
         d->timing.sent[d->timing.at] = true;
     }
     stage("submit %u: handing it to the queue", d->submits + 1);
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace2("before gpu.submit\n");
+    if (submit_trace_on()) subtrace2("before gpu.submit\n");
     d->gpu.submit(false);
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace2("after gpu.submit\n");
+    if (submit_trace_on()) subtrace2("after gpu.submit\n");
     if (timed) d->timing.at ^= 1u;
     stage("submit %u: the queue has it", d->submits + 1);
     d->send_slots();
@@ -1640,9 +1654,9 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface s, WGPUSurfaceTexture *texture) {
             std::fclose(f);
         }
     };
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_a("acquire entry\n");
+    if (submit_trace_on()) subtrace_a("acquire entry\n");
     std::lock_guard<std::recursive_mutex> hold(g_lock);
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_a("acquire locked\n");
+    if (submit_trace_on()) subtrace_a("acquire locked\n");
     texture->texture = nullptr;
     texture->status = WGPUSurfaceGetCurrentTextureStatus_Error;
     if (!s || !s->swapchain.ok()) return;
@@ -1650,7 +1664,7 @@ void wgpuSurfaceGetCurrentTexture(WGPUSurface s, WGPUSurfaceTexture *texture) {
     static std::uint32_t acquires = 0;
     if (acquires < 4) std::fprintf(stderr, "[deko] acquire #%u: waiting for a back buffer\n", acquires + 1);
     const std::shared_ptr<ps2::gs::gpu::deko::Image> image = s->swapchain.acquire();
-    if (std::getenv("PS2_SUBMIT_TRACE")) subtrace_a("acquire got\n");
+    if (submit_trace_on()) subtrace_a("acquire got\n");
     if (acquires < 4) std::fprintf(stderr, "[deko] acquire #%u: got one\n", ++acquires);
     if (!image) return;
     auto *t = new WGPUTextureImpl;

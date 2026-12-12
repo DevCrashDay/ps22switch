@@ -4825,8 +4825,17 @@ static std::atomic<int> g_job_trace{0};
 static unsigned long long job_tid() {
     return static_cast<unsigned long long>(std::hash<std::thread::id>{}(std::this_thread::get_id()));
 }
+static bool submit_trace_on() {  // cached getenv (see wgpu_deko.cpp): drain/go run these per frame
+    static std::atomic<int> cached{-1};
+    int v = cached.load(std::memory_order_relaxed);
+    if (v < 0) {
+        v = std::getenv("PS2_SUBMIT_TRACE") ? 1 : 0;
+        cached.store(v, std::memory_order_relaxed);
+    }
+    return v != 0;
+}
 static void subtrace_run(const char *s) {
-    if (!std::getenv("PS2_SUBMIT_TRACE")) return;
+    if (!submit_trace_on()) return;
     if (std::FILE *f = std::fopen("subtrace.txt", "a")) {
         std::fprintf(f, "[job t%llu] %s", job_tid(), s);
         std::fclose(f);
