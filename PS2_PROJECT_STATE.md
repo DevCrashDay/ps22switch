@@ -487,6 +487,12 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   no validated per-function address list exists for a retail title yet (needs Ghidra
   functions.txt); title-level Tier1 for T5 equals the global PS2_FAST_EE_FLOAT already measured
   in Phase 1 (cutscene-neutral, NaN autotests fail by design).
+- 2026-12-12 (canary #17, M2.6 start): re-read state (HEAD `9bb7a37`), git verified — zero
+  `games/*/gen/*.cpp` edits, clean tree. M2.6 plan: recreate the HW suite batch driver
+  (starred-tile staging in one reused folder for deterministic hbmenu navigation), run all 55
+  cases on the current tree (triace via `atbuild_exact.sh` for the 54/55 configuration), reuse
+  `scripts/autotests.py:extract_text` normalization, then FLIP on gate frames. Next: driver +
+  first cases.
 - M2.1 VU recipes (2026-12-12): `scripts/export_vu_recipes.py` emits `vu0.txt`/`vu1.txt`
   (`<key> <entryPC> <sha256> <size> <source>`, sorted, clean-room) from the recordings the
   runtime writes during explore (`PS2_VU_RECORD`/`PS2_VU0_RECORD` in `vu_micro.cpp`:
