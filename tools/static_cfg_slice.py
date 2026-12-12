@@ -331,7 +331,7 @@ def main(argv=None):
         for t in targets:
             where = ",".join(f"{s:08X}" for s in sorted(set(all_targets[t]))[:4])
             lines.append(f"{t:08X} # {where}")
-        pathlib.Path(args.out).write_text("\n".join(lines) + "\n")
+        pathlib.Path(args.out).write_text("\n".join(lines) + "\n", newline="\n")
         summary["out"] = args.out
     print(json.dumps(summary, indent=1))
     return 0

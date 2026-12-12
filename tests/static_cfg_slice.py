@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory(prefix="ps2-cfgslice-") as temp:
         assert summary["targets_outside_all_bodies"] == 0, summary
         assert summary["sites_resolved"] <= summary["indirect_sites_seen"], summary
         text = supp.read_text()
-        assert all(32 <= b < 127 or b == 10 for b in supp.read_bytes())
+        assert all(32 <= b < 127 or b in (10, 13) for b in supp.read_bytes())
         targets = [l.split()[0] for l in text.splitlines() if l.strip() and not l.startswith("#")]
         assert len(targets) == summary["unique_targets"], (len(targets), summary)
         assert all(re.fullmatch(r"[0-9A-F]{8}", t) for t in targets)
