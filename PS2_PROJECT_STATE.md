@@ -458,6 +458,16 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   on T5: clip-live emu 17.75 ms/frame vs unordered rerun 17.46 (no win; fps tail 56.1 vs 57.1) —
   kept opt-in default-OFF, not enabled. MAC/STATUS dead sites were already sticky-only via the
   prior live_in analysis (T5: 824 live / 4545 dead sites); no further headroom measured there.
+- M2.4 differential gate (2026-12-12): `tests/test_vu_diff.cpp` + `tests/test_vu_diff.py`
+  (vu_qkey-style two-stage build) run 1,190,000 vectors/mode over 7 synthetic VU1 programs
+  (arith, flags incl. maturation-edge readers, clip accumulation, div/sqrt/rsqrt/esin + loop,
+  memory, branches, flag probe) at 2 placements. **PASS**: aggregate state hashes identical for
+  interpreter == AOT == AOT+PS2_VU_CLIP_LIVE, zero interpreter fallbacks in AOT modes, and the
+  mutated-body build (first vaddd→vsubd) is detected (non-vacuity). Design notes from failures
+  found en route: vectors use exact-representable dyadic values (RN-vs-truncating divergence on
+  overflow/NaN is the known triace class, excluded by construction); -0.0 excluded (MIN/MAX
+  signed-zero selection genuinely differs interp vs compiled — hardware arbiter unprobed,
+  recorded here); exit mac/status compared behaviorally via the probe program, not raw bits.
 - M2.1 VU recipes (2026-12-12): `scripts/export_vu_recipes.py` emits `vu0.txt`/`vu1.txt`
   (`<key> <entryPC> <sha256> <size> <source>`, sorted, clean-room) from the recordings the
   runtime writes during explore (`PS2_VU_RECORD`/`PS2_VU0_RECORD` in `vu_micro.cpp`:
