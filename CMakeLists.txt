@@ -109,6 +109,8 @@ else()
         runtime/src/live_build.cpp
         runtime/src/vu_live.cpp
         runtime/src/ee_live.cpp
+        runtime/src/overlay_capture.cpp
+        runtime/src/coverage_stream.cpp
         runtime/src/ipu/idct.cpp
         runtime/src/ipu/ipu.cpp
         runtime/src/gs/gs.cpp

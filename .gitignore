@@ -12,6 +12,10 @@
 !/tools/export_ps2_functions.py
 !/tools/ghidra/
 !/tools/ghidra/**
+# Phase 2 M4 harvest tooling (sources only; outputs are manifests/hashes, never game bytes).
+!/tools/harvest_traces.py
+!/tools/static_cfg_slice.py
+!/tools/concolic_fuzz.py
 /build/
 /build-switch/
 
@@ -80,3 +84,7 @@ __pycache__/
 
 # Games packed into one file (scripts/extract_disc.py bundle).
 /dist/
+
+# Raw overlay/module dumps (Phase 2 M4.1): copyrighted game bytes, never committed. Only the
+# clean-room manifest (captured_modules/manifest.txt) may be exported, and even that stays local.
+captured_modules/

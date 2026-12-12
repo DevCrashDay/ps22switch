@@ -14,6 +14,7 @@ extern "C" void __gcov_dump();
 #include "iop/iop.hpp"
 #include "iop/sif.hpp"
 #include "iop/sio2.hpp"
+#include "coverage_stream.hpp"
 #include "iop/spu2.hpp"
 #include "ps2/pnach.hpp"
 #include "ipu/ipu.hpp"
@@ -454,6 +455,7 @@ void vblank() {
     if (g_options.max_frames && g_frames >= g_options.max_frames) halt("frame limit reached");
     if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
     if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
+    coverage::tick(g_frames);  // Phase 2 M4.1 novelty stream (no-op unless PS2_COVERAGE_STREAM is set)
     schedule(hw::kEventVblank, now() + frame_cycles(g_frames), vblank);
 }
 

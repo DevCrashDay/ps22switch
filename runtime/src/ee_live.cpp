@@ -1,3 +1,4 @@
+#include "overlay_capture.hpp"
 #include "ps2/ee_live.hpp"
 
 #if defined(__EMSCRIPTEN__) || defined(__SWITCH__)
@@ -358,6 +359,7 @@ void trim_overlays(std::vector<SavedOverlay> all, const std::string &keep) {
 
 // Saves a captured window image, or finds the saved one that stands for it; returns the name it is saved under.
 std::string save_overlay(const fs::path &dir, const std::string &name, std::uint32_t base, const std::vector<std::uint8_t> &image) {
+    overlay_capture::capture("ee-overlay", base, image.data(), image.size(), name);  // Phase 2 M4.1 (PC, gitignored dir)
     std::error_code error;
     const auto touch = [&](const fs::path &f) { fs::last_write_time(f, fs::file_time_type::clock::now(), error); };
     const fs::path file = dir / (name + ".bin");

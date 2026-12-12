@@ -1,4 +1,5 @@
 #include "vu_micro.hpp"
+#include "coverage_stream.hpp"
 
 #include "gs/gif.hpp"
 #include "gs/queue.hpp"
@@ -1036,6 +1037,8 @@ void code_changed(int unit) {
 void register_programs(const Program *programs, std::uint32_t count) {
     for (std::uint32_t i = 0; i < count; ++i)
         if (programs[i].function) (programs[i].unit == 0 ? g_vu0_programs : g_programs)[programs[i].key] = programs[i].function;
+    if (coverage::enabled())
+        for (std::uint32_t i = 0; i < count; ++i) coverage::record_vu_program(programs[i].key, programs[i].unit);
     for (Vu0Entry &entry : g_vu0_entries) entry.generation = 0;
     // The log head says how many programs of each vector unit the build holds (the old line "[vu1] Statically registered N compiled
     // vector programs" counted both: N is the sum of the two numbers). Printed for 0 and 0 too (a build without any: register_generated_vu below).

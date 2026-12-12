@@ -993,6 +993,8 @@ bool vblank_tick() {
 void service() {
     const unsigned want = g_requests.exchange(0);
     if (!want) return;
+    if (want & (kSave | kLoad))
+        coverage::note_checkpoint((want & kSave) && (want & kLoad) ? "save+load" : (want & kSave) ? "save" : "load", g_frames);
     const auto start = Clock::now();
     if (want & kReport) report(false);
     if (want & kSave) save();

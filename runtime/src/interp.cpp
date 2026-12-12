@@ -1,4 +1,5 @@
 #include "interp.hpp"
+#include "coverage_stream.hpp"
 
 #include "ps2/generated.hpp"
 #include "ps2/os.hpp"
@@ -663,6 +664,7 @@ std::uint32_t g_reported = 0;
 void interpret(Cpu &c, std::uint32_t, std::uint32_t depth) { PS2_MUSTTAIL return interpret_from(c, c.pc, depth); }
 
 void interpret_from(Cpu &c, std::uint32_t pc, std::uint32_t depth) {
+    if (coverage::enabled()) coverage::record_ee_entry(pc);
     ++g_entries;
     if (!g_verbose_known) {
         g_verbose_known = true;

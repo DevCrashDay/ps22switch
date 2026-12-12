@@ -1,5 +1,6 @@
 #include "kernel.hpp"
 
+#include "../overlay_capture.hpp"
 #include "hw.hpp"
 #include "ioprecomp.hpp"
 #include "manifest.hpp"
@@ -897,6 +898,7 @@ std::int32_t link_module(const std::vector<std::uint8_t> &data, const std::strin
     // HLE modules never reach here (load_module_buffer handles them above), and the recorder re-checks
     // the explicit PADMAN/MCMAN/MCSERV/CDVDFSV exclusion.
     record_iop_module(module_name, path, base, total, base + entry, base + gp, data.data(), data.size());
+    overlay_capture::capture("iop", base, ram_ptr(base), total, path);  // Phase 2 M4.1 (PC, gitignored dir)
     // Statically lifted twin (Phase 2 M3.2): activates only at the recorded base/size with matching RAM hash.
     if (ioprecomp_on_module_linked(module_name, base, total) && g_trace_modules)
         std::fprintf(stderr, "[iop] module %d %s runs compiled (ioprecomp)\n", id, module_name.c_str());

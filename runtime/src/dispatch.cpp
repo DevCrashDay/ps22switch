@@ -1,4 +1,5 @@
 #include "interp.hpp"
+#include "coverage_stream.hpp"
 
 #include "ps2/ee_live.hpp"
 #include "ps2/generated.hpp"
@@ -175,6 +176,7 @@ const UnitInfo *unit_for(std::uint32_t pc) {
 }
 
 void record_miss(std::uint32_t pc) {
+    coverage::record_indirect_miss(pc);  // Phase 2 M4.1 novelty stream (no-op unless enabled)
     if (const Instance *m = instance_for(pc)) {
         char token[96];
         std::snprintf(token, sizeof token, "%s:%x", m->module->name, pc - m->base);
@@ -444,6 +446,7 @@ void call_quiet(Cpu &c, std::uint32_t target, std::uint32_t depth) {
 
 void dispatch(Cpu &c, std::uint32_t, std::uint32_t depth) {
     const std::uint32_t pc = c.pc;
+    if (coverage::enabled()) coverage::record_ee_entry(pc);
     if (pc & kUnwind) return;
     if (pc == kHandlerReturn || pc == kIdle) return;
     if (g_forced.on && interp_forced(pc)) [[clang::musttail]] return interpret(c, 0u, depth);
