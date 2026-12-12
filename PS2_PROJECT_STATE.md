@@ -217,6 +217,12 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   dependency chain (~8-deep guard/rest/adjust sequence), not scalarization; an f64-domain
   rewrite saves at most ~1.7× and exact-default T5 remains ~52–57 fps < 59.8 gate band
   (measured: 44.6 runtime-gated era; upstream note 52–54 compile-time). Default RN stands.
+  **Full default suite re-run (12-12)**: all 55 cases rebuilt from the current tree and run
+  end-to-end via the ph36 driver: raw **51 PASS / 4 DIFF**; of the DIFFs, `cpu-ee_fpu/muldiv`
+  (mid-line `[waits]` splice, joined line identical) and `cpu-vu0_macro/transfer` (extra
+  `[vu1]` runtime line inside the test block, guest lines identical) are log-splice artifacts →
+  effective **53 PASS / 2 DIFF** in default config, matching the Dec-11 tally exactly. Real
+  DIFFs: `vu/games-triace` (RN 1-ULP) and `vu/lower-efu` (pre-existing, PC-shared).
   **FZ=1 suite claim (12-12)**: the four historically divergent FPU cases under
   `PS2_THREAD_FZ=1` — arithmetic/convert/sqrt PASS verbatim; muldiv PASS modulo a mid-line
   `[waits]` log splice (joined line identical to expected). Thread-entry FZ is semantically
