@@ -228,6 +228,17 @@ Current visual-parity gate is `scripts/hwdiff.py` (pixel-diff tolerances) on PC 
   `[waits]` log splice (joined line identical to expected). Thread-entry FZ is semantically
   clean on the sensitive cases; it remains env-gated off by default (no measured benefit:
   cutscene 25.74 vs 25.69–25.72 ms) — default-on is a policy call, evidence above.
+  **Closeout (12-12, external review adopted)**: FZ flipped **default-ON**
+  (`PS2_THREAD_FZ=0` disables; `system.cpp`), verified on T5 gate (57.2 plain, `[fz]` lines
+  logged, neutral vs 57.8–58.3 band variance). Guest printf echo (`sif.cpp fileio_echo`) is now
+  line-buffered, eliminating mid-line log splices — muldiv case now raw PASS (360 identical).
+  Album mechanism proven offline from disassembly: `__libnx_initheap` sizes the heap from
+  `InfoType_TotalMemorySize` (system-wide ~3189 MiB even in Album) → `svcSetHeapSize(~2.5 GiB)`
+  in the 442 MiB applet pool → `diagAbortWithResult` pre-main (static footprint itself is only
+  ~78 MiB); no viable in-binary override (heap-override env is loader-provided, pre-launch.txt).
+  Album stays unsupported; zero further Album launches. PGO staging/filter helpers committed
+  (`scripts/pgo_stage_gcda.py`, `scripts/pgo_filter_profiles.py`). Phase 1 baseline tagged
+  `phase1-2026-12-12`.
 
 ### Milestone 2 — patched Mesa 26.2.3 NVK SDK: kept SDK is 26.2.4; 26.3.1 vanilla rejected
 - Kept SDK: `tools/nvk-sdk/portlibs/switch` from `danfromtico/mesa-switch @ 0ff52079` =

@@ -1268,12 +1268,14 @@ void thread_tune(Who who) {
     (void)who;
 #endif
 #if defined(__aarch64__)
-    // Milestone 3.1: hardware flush-to-zero on the EE/VU threads (PS2_THREAD_FZ=1).
-    // VU compiled bodies already carry FPCR.FZ|RMode=3 per program (vu_ops.hpp,
-    // kMxcsrVu); this covers the emulation thread and any VU interpreter path.
-    // Env-gated until the FPU autotests pass on an aarch64 build (Ryujinx/Switch).
+    // Milestone 3.1: hardware flush-to-zero on the EE/VU threads. ON by default since 2026-12-12
+    // (PS2_THREAD_FZ=0 turns it off): the PS2 EE/VU flush subnormals in hardware, the aarch64 FPU
+    // autotests are byte-identical with it set (arithmetic/convert/sqrt verbatim, muldiv modulo a
+    // log splice), and cutscene timing is neutral. VU compiled bodies already carry FPCR.FZ|RMode=3
+    // per program (vu_ops.hpp, kMxcsrVu); this covers the emulation thread and VU interpreter paths,
+    // and keeps denormal microcode traps out of untested games.
     if (who != Who::Render) {
-        static const bool fz = os::env("PS2_THREAD_FZ") == "1";
+        static const bool fz = os::env("PS2_THREAD_FZ") != "0";
         if (fz) {
             unsigned long v;
             __asm__ __volatile__("mrs %0, fpcr" : "=r"(v));

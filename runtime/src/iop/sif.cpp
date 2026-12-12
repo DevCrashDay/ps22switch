@@ -1185,10 +1185,31 @@ void install_iop_side() {
 }
 
 // printf in ps2sdk ends in fioWrite(1, ...): echo stdout and stderr to the log.
+// Line-buffered (2026-12-12): guest printf flushes partial lines, and a [waits]/[present] line from
+// another thread landing mid-line spliced guest output in the log (autotest false DIFFs). Buffering
+// to newline here makes each guest line one stderr write, so interleave can only happen between
+// whole lines, where harness normalization already handles it.
 void fileio_echo(std::uint32_t fd, std::uint32_t ptr, std::uint32_t size) {
     if (fd != 1 && fd != 2) return;
     ptr &= kRamSize - 1;
-    std::fwrite(g_ram + ptr, 1, std::min(size, kRamSize - ptr), stderr);
+    static std::string pending;
+    const std::uint8_t *data = g_ram + ptr;
+    const std::size_t n = std::min<std::uint32_t>(size, kRamSize - ptr);
+    std::size_t start = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (data[i] != '\n') continue;
+        pending.append(reinterpret_cast<const char *>(data + start), i - start + 1);
+        std::fwrite(pending.data(), 1, pending.size(), stderr);
+        pending.clear();
+        start = i + 1;
+    }
+    if (start < n) {
+        pending.append(reinterpret_cast<const char *>(data + start), n - start);
+        if (pending.size() >= 4096) {  // long line without newline: flush rather than grow forever
+            std::fwrite(pending.data(), 1, pending.size(), stderr);
+            pending.clear();
+        }
+    }
 }
 
 void fileio_reply(std::uint32_t args, std::uint32_t command, const std::vector<std::uint32_t> &body) {

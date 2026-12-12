@@ -20,8 +20,12 @@ thread-entry FZ env-gated off despite clean evidence.
 - **RAM guard**: refuses <2 GiB pools and non-Application applets (`host/main.cpp`); takeover
   verified (3189 MiB). Album launch aborts pre-`main()` (desc 0xFFE ×3, no log) — the guard
   branch is unreachable there; Album is **unsupported**, title-takeover is the only route.
-  Offline note: crash symbolication earlier used the wrong ELF; `.init_array` of the at-fpu ELF
-  is standard — early-init memory path in the applet pool remains the open thread.
+  Mechanism proven offline (12-12, disassembly of `__libnx_initheap` in the at-fpu ELF):
+  heap size derives from `InfoType_TotalMemorySize` (~3189 MiB system-wide even in Album)
+  minus used, capped −512 MiB → `svcSetHeapSize(~2.5 GiB)` in the 442 MiB applet pool →
+  `diagAbortWithResult(0x1f59)` in crt0. Static footprint is only ~78 MiB (text 28.5 + bss 49
+  on the at-fpu ELF), so size alone is innocent. No viable override (loader-provided env,
+  pre-launch.txt). Do not launch from Album.
 - **gsreplay**: GSR1 (ring, pacing-only) → GSR2 (submit-level) → **GSR3** (adds `g_cache`
   snapshot + per-insert records ahead of each submit). Root cause of GSR2 garbling:
   upload records flagged "in cache" read pixels from the `g_cache` ring buffer, which the
@@ -48,9 +52,10 @@ documented not skipped. Renderer default is deko3d; NVK is linked only for SDL E
 ### M3 — FP & threading
 - **3.1 FZ**: thread-entry FZ (`PS2_THREAD_FZ=1`) implemented; FPU subset (arithmetic/convert/
   sqrt + muldiv modulo splice) **byte-identical under FZ=1**; cutscene perf-neutral
-  (25.74 vs 25.69–25.72 ms). VU compiled bodies already set FPCR.FZ per program. Default-on
-  decision left open (evidence clean, benefit nil). Exact EE float is default everywhere
-  (fast path opt-in only) — that fixed the aarch64 NaN divergence (9/9 FPU PASS).
+  (25.74 vs 25.69–25.72 ms). VU compiled bodies already set FPCR.FZ per program. **Default-ON
+  since 12-12 closeout** (`PS2_THREAD_FZ=0` disables; T5 gate re-verified 57.2 plain with
+  `[fz]` active). Exact EE float is default everywhere (fast path opt-in only) — that fixed
+  the aarch64 NaN divergence (9/9 FPU PASS).
 - **3.2 arbiter**: `Ring::wait_for_space` now uses `svcWaitForAddress` on Switch (was 100 µs
   poll). Verified cutscene 25.71 ms = baseline, T5 gate PASS.
 - **3.3 submit thread — deadlock root-caused & fixed**: a stray **file-scope `lock_guard`**
