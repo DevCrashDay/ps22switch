@@ -4243,12 +4243,14 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
     }
     const std::uint32_t fbmsk = b.fbmsk;
     std::uint32_t fbmsk_res = 0u;
-    hw_fbmsk_channels(b.fpsm, fbmsk, &fbmsk_res);
+    hw_fbmsk_channels(fbmsk, b.fpsm, &fbmsk_res);
     std::uint32_t prev_res = 0u;
-    hw_fbmsk_channels(h.fpsm, h.fbmsk, &prev_res);
+    hw_fbmsk_channels(h.fbmsk, h.fpsm, &prev_res);
     if (h.valid && h.dirty && h.fbmsk != fbmsk) {
-        hw_write_back(slot);
-        if (prev_res != 0u || fbmsk_res != 0u) inside = false;
+        if (prev_res != 0u || fbmsk_res != 0u) {
+            hw_write_back(slot);
+            inside = false;
+        }
     }
     std::uint32_t load = 0;
     static const bool stats = std::getenv("PS2_GS_HW_STATS") != nullptr;
@@ -4525,6 +4527,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
             h.dy1 = std::max(h.dy1, y1);
         }
     }
+    const bool was_dirty = h.dirty;
     h.dirty = h.dirty || color_written;
     if (color_written) {
         std::uint8_t wp = psm_planes(b.fpsm);
@@ -4534,9 +4537,10 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
             if (b.fpsm == 0u && (fbmsk & 0xFF000000u) != 0xFF000000u) wp |= 2u;
         }
         h.written_planes |= wp;
+        if (!was_dirty || prev_res != 0u || fbmsk_res != 0u) h.fbmsk = fbmsk;
+        else h.fbmsk &= fbmsk;
     }
     h.zdirty = h.zdirty || b.zwrite;
-    h.fbmsk = fbmsk;
     if (fbmsk_res != 0u) {
         if (h.masked) {
             h.mx0 = std::min(h.mx0, x0);
@@ -5913,6 +5917,10 @@ void submit(WGPUTextureView present_view = nullptr) {
             current = kPipelines;  // the next ordinary command sets its pipeline again
             const std::uint32_t offset = c.param * kParamStride;
             if (c.hw == 1 || c.hw == 2 || c.hw == 4 || c.hw == 5 || c.hw == 6) {
+                if (!pass) {
+                    wt::Scope s(wt::kBeginPass);
+                    pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+                }
                 wgpuComputePassEncoderSetPipeline(pass, c.hw == 1 ? g_hw_load : c.hw == 2 ? g_hw_back : c.hw == 5 ? g_hw_load_pg : c.hw == 6 ? g_hw_back_pg : g_hw_back_depth);
                 wgpuComputePassEncoderSetBindGroup(pass, 0, g_hw_group0, 1, &offset);
                 wgpuComputePassEncoderSetBindGroup(pass, 1, (c.hw == 1 || c.hw == 5) ? g_hw_surface[c.slot].group1 : g_hw_group_none, 0, nullptr);
@@ -5921,8 +5929,11 @@ void submit(WGPUTextureView present_view = nullptr) {
                 continue;
             }
             // a render pass between two compute passes
-            wgpuComputePassEncoderEnd(pass);
-            wgpuComputePassEncoderRelease(pass);
+            if (pass) {
+                wgpuComputePassEncoderEnd(pass);
+                wgpuComputePassEncoderRelease(pass);
+                pass = nullptr;
+            }
             const HwPass &hp = g_hw_passes[c.param];
             if (hp.rt_slot >= 0 && hp.rt_copy && hp.rcx1 >= hp.rcx0 && hp.rcy1 >= hp.rcy0) {
                 WGPUTexelCopyTextureInfo src_info = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
@@ -6007,8 +6018,6 @@ void submit(WGPUTextureView present_view = nullptr) {
             }
             wgpuRenderPassEncoderEnd(rp);
             wgpuRenderPassEncoderRelease(rp);
-            WGPUComputePassDescriptor next = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
-            pass = wgpuCommandEncoderBeginComputePass(enc, &next);
             continue;
         }
         ++g_dispatches[c.pipeline];
