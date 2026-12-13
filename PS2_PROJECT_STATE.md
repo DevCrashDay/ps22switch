@@ -594,6 +594,15 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - `[deko] mem: used 3185.1 MiB, heap 515.2 MiB (peak 515.2 MiB), ctrl_reclaimed 104800` (0 device-lost, 0 halts).
 - **Card restored**: `Tekken-5.nro` SHA-256 `f6addaea5206...`, `launch.txt` SHA-256 `2850647ee170...` (verified via `hash_file`).
 
+### Phase 3 Milestone 3 — Gate 1–3 Formal/Runtime Verification Pyramid & Automated FLIP QA
+- **Status**: COMPLETE (all 4 gates pass clean baseline; all 4 deterministically catch `--inject-bug`).
+- **Artifacts**:
+  - `tools/qa_flip_renderdoc.py`: NVIDIA FLIP (mean/p95/max + top-5 error pixels) + optional LPIPS / `.rdc` metadata JSON diagnostic bundle + `--inject-bug`.
+  - `tests/gate1_diff_fuzz.cpp` (`ps2gate1fuzz`): 1,000,000 adversarial + xorshift64 vectors over PS2 FTZ+clamp float add/mul, 128-bit MMI (`paddw`, `pmaxw`, `pminw`, `paddsb`), and VU 4-lane MAC/CLIP flags -> `0` mismatches.
+  - `tests/gate2_smt_verify.py`: Z3 bit-vector `unsat` proofs for `mmi_paddw_128`, `mmi_pmaxw_128`, `fastmem_mirror_mask`, and `ps2_ftz_clamp_bits` + 1-bit `mutation_sanity_1bit` (`sat` counterexample).
+  - `runtime/src/cov_verifier.{hpp,cpp}` & `tests/test_cov_verifier.cpp` (`ps2covtest`): `PS2_COV_VERIFY=1` side-by-side register/memory store verifier (`10,000` steps, `0` divergences; JSON reproducer on `--inject-bug`).
+  - `scripts/ci_verify_kernel.py`: unified runner emitting SHA-256 signed receipt (`18d835d1c9aedfb105923808d240838e3d8d7264d491a359f2fb4fa3930e0cca`) and `--test-mutation` (`all_mutations_caught: true`, 4/4 `exit_code=1`).
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,

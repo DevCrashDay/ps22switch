@@ -111,6 +111,7 @@ else()
         runtime/src/ee_live.cpp
         runtime/src/overlay_capture.cpp
         runtime/src/coverage_stream.cpp
+        runtime/src/cov_verifier.cpp
         runtime/src/config.cpp
         runtime/src/gs/gpu/dirty_pages.cpp
         runtime/src/gs/gpu/clut_atlas.cpp
@@ -243,6 +244,11 @@ if(NOT EMSCRIPTEN)
     add_executable(ps2p3m2test EXCLUDE_FROM_ALL tests/test_phase3_m2.cpp
         runtime/src/config.cpp runtime/src/gs/gpu/dirty_pages.cpp runtime/src/gs/gpu/clut_atlas.cpp runtime/src/gs/gpu/readback.cpp)
     target_include_directories(ps2p3m2test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/gs/gpu" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
+    # Phase 3 M3.2: Gate 1 corner-case differential fuzzing harness: ninja ps2gate1fuzz
+    add_executable(ps2gate1fuzz EXCLUDE_FROM_ALL tests/gate1_diff_fuzz.cpp)
+    # Phase 3 M3.4: Gate 3 speculative runtime CoV verifier test: ninja ps2covtest
+    add_executable(ps2covtest EXCLUDE_FROM_ALL tests/test_cov_verifier.cpp runtime/src/cov_verifier.cpp)
+    target_include_directories(ps2covtest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
         target_link_libraries(ps2crttest PRIVATE synchronization)
