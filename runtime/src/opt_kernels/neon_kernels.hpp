@@ -45,6 +45,13 @@ void ps2_vu_skin_blend4(
     float* out_xyzw,
     size_t vertex_count);
 
+/// Compute min/max alpha byte across `pixels` RGBA8 pixels using AArch64 NEON.
+void ps2_rgba8_alpha_minmax(
+    const uint8_t* rgba,
+    size_t pixels,
+    uint8_t* out_lo,
+    uint8_t* out_hi);
+
 /// Clean-room hash-dispatched lookup (returns nullptr if not registered).
 const OptKernelEntry* lookup_opt_kernel(uint64_t hash_id);
 

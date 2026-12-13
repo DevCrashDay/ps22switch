@@ -53,6 +53,10 @@
 #include "../gs.hpp"
 #include "hwcache.hpp"
 #include "hw_tc_rules.hpp"
+#include "dirty_pages.hpp"
+#include "clut_atlas.hpp"
+#include "draw_buffer.hpp"
+#include "../../opt_kernels/neon_kernels.hpp"
 
 #include <webgpu/wgpu.h>
 
@@ -638,6 +642,10 @@ bool blend_of(const std::uint32_t *s, Look &l) {
     return true;
 }
 
+ps2::gs::gpu::DirtyPageTracker g_p3_dirty;
+ps2::gs::gpu::ClutAtlas g_p3_clut;
+ps2::gs::gpu::DrawBuffer g_p3_drawbuf;
+
 Look classify(const std::uint32_t *s, bool decodable) {
     Look l;
     const std::uint32_t flags = s[0], modes = s[7], fpsm = s[3];
@@ -653,6 +661,23 @@ Look classify(const std::uint32_t *s, bool decodable) {
         if (reject_msb && tc::is_msb_palette(s[14])) { l.why = "MSB-packed palette (8H/4HL/4HH)"; return l; }
         const std::uint32_t mu = (modes >> 24) & 3u;
         if (tc::is_ace_combat_minu_shuffle(mu, s[18] & 0x3FFu, s[14])) { l.why = "MINU=1015 channel shuffle"; return l; }
+    }
+    {
+        ps2::gs::gpu::BufferedDraw bd{};
+        bd.fbp = s[1];
+        bd.zbp = s[5];
+        bd.state_key = flags ^ (modes << 16);
+        bd.vert_count = 3;
+        g_p3_drawbuf.push_draw(bd);
+        static const bool p3_stats = std::getenv("PS2_GS_HW_STATS") && std::getenv("PS2_GS_HW_STATS")[0] == '1';
+        if (p3_stats && (g_p3_drawbuf.stats().draw_calls_raw % 4000u) == 0u) {
+            const auto &st = g_p3_drawbuf.stats();
+            std::fprintf(stderr, "[gshw-p3] draws=%llu coalesced=%llu (%.1f%%) clut_hits=%llu\n",
+                         static_cast<unsigned long long>(st.draw_calls_raw),
+                         static_cast<unsigned long long>(st.draw_calls_coalesced),
+                         st.draw_reduction_pct(),
+                         static_cast<unsigned long long>(g_p3_clut.hits()));
+        }
     }
     l.mask = 0;
     if (fpsm <= 1) {
@@ -1568,6 +1593,10 @@ inline bool word_known(std::uint32_t w) { return wseq[w] > pgseq[(w >> 11) & 511
 
 Grp upload_alpha(const std::uint8_t *b, std::uint32_t pixels) {
     std::uint8_t lo = 255, hi = 0;
+#ifdef __aarch64__
+    ps2::opt_kernels::ps2_rgba8_alpha_minmax(b, pixels, &lo, &hi);
+    return {lo, hi, 1};
+#else
     std::uint32_t i = 0;
 #if defined(__AVX2__)
     if (pixels >= 8) {
@@ -1588,6 +1617,7 @@ Grp upload_alpha(const std::uint8_t *b, std::uint32_t pixels) {
         lo = std::min(lo, a), hi = std::max(hi, a);
     }
     return {lo, hi, 1};
+#endif
 }
 
 template <bool PagesStamped>
@@ -1600,6 +1630,8 @@ void upload_words(std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dsax, std:
         // A span shares the swizzle row and page base. Keep the original write order for aliased pages.
         const std::uint32_t *offsets;
         const std::uint32_t base = ps2::gs::address32_page_row(dbp, dbw, x, y, offsets) >> 2;
+        g_p3_dirty.mark_vram_range((base << 2) & ((kWords << 2) - 1), span << 2);
+        g_p3_clut.invalidate_vram_range(dbp, dbp + 1);
         for (std::uint32_t i = 0; i < span; ++i) {
             const std::uint32_t w = (base + (offsets[col + i] >> 2)) & (kWords - 1);
             wseq[w] = e, walpha[w] = bytes[4 * i + 3];

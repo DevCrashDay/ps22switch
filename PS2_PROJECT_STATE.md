@@ -626,6 +626,18 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - **God of War II** (`gow2_p3m4.log`, `118` EE / `10` VU): `49.0` avg / `40.1` med FPS, `24.94` ms med / `26.32` ms p99, `heap 473.7 MiB`, `ctrl_reclaimed 68,727`, clean Kratos title screen (`gow2_live.jpg`).
 - **SD Card Restored**: TTT1 (`945be479...`, `launch.txt` `6f1e3bcd...`), Tekken 4 (`b965f7f3...`), God of War II (`c1ae6b09...`) verified via `hash_file`.
 
+### Live Phase 3 Wiring & Permanent Switch SD Deployment
+- **Live Wiring**:
+  - `runtime/src/opt_kernels/neon_kernels.{hpp,cpp}` & `tests/test_opt_kernels.cpp`: added AArch64 NEON `ps2_rgba8_alpha_minmax()` (`vld4q_u8`/`vminq_u8`/`vmaxq_u8`) and wired into `hwdraw.cpp::pal::upload_alpha()`.
+  - `runtime/src/gs/gpu/hwdraw.cpp`: wired `DirtyPageTracker` (`g_p3_dirty`), `ClutAtlas` (`g_p3_clut`), and `DrawBuffer` (`g_p3_drawbuf`) into `pal::upload_words()` and `classify()` (with `[gshw-p3]` stats under `PS2_GS_HW_STATS=1`).
+  - `runtime/src/vu_micro.cpp`: wired `opt_kernels/neon_kernels.hpp` registry init telemetry (`[opt-kernels]`).
+- **Host Gates**: `ps2optkerneltest --bench` (`36.75 ms`), `ps2p3m2test`, `ps2hwtctest`, and `ci_verify_kernel.py --kernel phase3_live_wired` all PASS.
+- **Permanent Switch SD Deployment (`_start == 0000000000000000` on all 4, `hash_file` verified)**:
+  - `Tekken-5/Tekken-5.nro` (`60,401,861` B): `4b8bcc221ec8fb35ab264d41a19232fca198d0ebf61c4461649fe7fb0ae0bc6f` — spot-verified (`t5_final.log`): `59.3` avg / `59.9` med FPS, `16.69` ms med / `17.30` ms p99, `0` VU1 fallbacks, clean Practice fight (`t5_final_fight.jpg`).
+  - `Tekken-Tag-Tournament/ps2run.nro` (`36,341,957` B): `5e1da6615deebb95ece34446b695bdbb32bde21e890eb3aec70615723538b30b` + `launch.txt` (`767` B): `0b1dc51f02fa64c4bd111d9fed4b8e881cb973d058b0fadb4e2e9f804b479616` — spot-verified (`ttt1_final.log`): `56.5` avg / `55.6` med FPS, `17.99` ms med / `25.06` ms p99, `0` VU1 fallbacks, clean Practice fight (`ttt1_final_live.jpg`).
+  - `Tekken-4/Tekken-4.nro` (`40,274,117` B): `61e2d8397d88f8238d30893cdd95937d4561b0fec6be2df56372f49ec235226a`.
+  - `GodOfWar2/God-of-War-II.nro` (`49,637,573` B): `9e1b62efb9d621327626989d866c9036e891660be9e6a5f4e4de4337115171d6`.
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,

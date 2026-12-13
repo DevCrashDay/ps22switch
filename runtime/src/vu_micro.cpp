@@ -1,5 +1,6 @@
 #include "vu_micro.hpp"
 #include "coverage_stream.hpp"
+#include "opt_kernels/neon_kernels.hpp"
 
 #include "gs/gif.hpp"
 #include "gs/queue.hpp"
@@ -1376,6 +1377,12 @@ void run_entry(int unit, std::uint32_t pc) {
                 std::memcpy(g_vu1_mem, run_mem, sizeof g_vu1_mem);
                 return;
             }
+            static const bool opt_logged = [] {
+                std::fprintf(stderr, "[opt-kernels] %zu verified NEON overrides registered\n",
+                             ps2::opt_kernels::opt_kernel_count());
+                return true;
+            }();
+            (void)opt_logged;
             if (g_vu_split) [[unlikely]] {
                 const auto t0 = std::chrono::steady_clock::now();
                 fn(g_vu1, g_vu1_mem);

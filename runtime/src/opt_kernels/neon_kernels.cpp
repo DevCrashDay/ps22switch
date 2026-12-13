@@ -201,12 +201,43 @@ void ps2_vu_skin_blend4(
     }
 }
 
+void ps2_rgba8_alpha_minmax(
+    const uint8_t* rgba,
+    size_t pixels,
+    uint8_t* out_lo,
+    uint8_t* out_hi) {
+    uint8_t lo = 255;
+    uint8_t hi = 0;
+    size_t i = 0;
+#ifdef __aarch64__
+    if (pixels >= 16) {
+        uint8x16_t vlo = vdupq_n_u8(255);
+        uint8x16_t vhi = vdupq_n_u8(0);
+        for (; i + 16 <= pixels; i += 16) {
+            uint8x16x4_t px = vld4q_u8(rgba + i * 4);
+            vlo = vminq_u8(vlo, px.val[3]);
+            vhi = vmaxq_u8(vhi, px.val[3]);
+        }
+        lo = vminvq_u8(vlo);
+        hi = vmaxvq_u8(vhi);
+    }
+#endif
+    for (; i < pixels; ++i) {
+        const uint8_t a = rgba[i * 4 + 3];
+        if (a < lo) lo = a;
+        if (a > hi) hi = a;
+    }
+    *out_lo = lo;
+    *out_hi = hi;
+}
+
 namespace {
 const OptKernelEntry kRegistry[] = {
     {0x208DAC72F8FBB476ULL, "ps2_vec4_mat4_transform_batch4", reinterpret_cast<void (*)()>(&ps2_vec4_mat4_transform_batch4)},
     {0x32DD8BC221D13FF5ULL, "ps2_vu_skin_blend4", reinterpret_cast<void (*)()>(&ps2_vu_skin_blend4)},
     {0xA5A5123456780001ULL, "ps2_mmi_paddw_batch", reinterpret_cast<void (*)()>(&ps2_mmi_paddw_batch)},
     {0xA5A5123456780002ULL, "ps2_mmi_pmaxw_batch", reinterpret_cast<void (*)()>(&ps2_mmi_pmaxw_batch)},
+    {0xA5A5123456780003ULL, "ps2_rgba8_alpha_minmax", reinterpret_cast<void (*)()>(&ps2_rgba8_alpha_minmax)},
 };
 } // namespace
 

@@ -119,6 +119,26 @@ int main(int argc, char** argv) {
 
     ps2::opt_kernels::ps2_vu_skin_blend4(mat_a, mat_b, in_v.data(), weights.data(), out_v.data(), kVerts);
 
+    std::vector<uint8_t> rgba(4096 * 4);
+    uint8_t exp_lo = 255, exp_hi = 0;
+    for (size_t i = 0; i < 4096; ++i) {
+        uint8_t a = static_cast<uint8_t>((rng.u32() % 200) + 17);
+        rgba[i * 4 + 0] = 0x11;
+        rgba[i * 4 + 1] = 0x22;
+        rgba[i * 4 + 2] = 0x33;
+        rgba[i * 4 + 3] = a;
+        if (a < exp_lo) exp_lo = a;
+        if (a > exp_hi) exp_hi = a;
+    }
+    uint8_t got_lo = 0, got_hi = 0;
+    ps2::opt_kernels::ps2_rgba8_alpha_minmax(rgba.data(), 4096, &got_lo, &got_hi);
+    if (got_lo != exp_lo || got_hi != exp_hi ||
+        ps2::opt_kernels::lookup_opt_kernel(0xA5A5123456780003ULL) == nullptr) {
+        std::fprintf(stderr, "rgba8_alpha_minmax mismatch: got (%u,%u) vs exp (%u,%u)\n",
+                     got_lo, got_hi, exp_lo, exp_hi);
+        return 1;
+    }
+
     if (do_bench) {
         auto t0 = std::chrono::steady_clock::now();
         for (int r = 0; r < 10; ++r) {
