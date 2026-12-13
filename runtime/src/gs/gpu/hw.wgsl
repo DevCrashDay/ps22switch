@@ -216,18 +216,57 @@ fn hw_load_color_pg(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invoca
 
 @compute @workgroup_size(8, 8)
 fn hw_writeback(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let psm = prm(2u);
+    if (is16(psm)) {
+        let x0 = prm(5u) & 0xFFFFu;
+        let y0 = prm(5u) >> 16u;
+        let x1 = prm(6u) & 0xFFFFu;
+        let y1 = prm(6u) >> 16u;
+        let y = y0 + gid.y;
+        if (y > y1) {
+            return;
+        }
+        let x_lo = (x0 & ~15u) + (gid.x >> 3u) * 16u + (gid.x & 7u);
+        let x_hi = x_lo + 8u;
+        let in_lo = x_lo >= x0 && x_lo <= x1;
+        let in_hi = x_hi >= x0 && x_hi <= x1;
+        if (!in_lo && !in_hi) {
+            return;
+        }
+        let raw_keep = prm(8u);
+        let keep16 = (rgba_frame(psm, raw_keep) | select(0u, 0x8000u, (raw_keep & 0x80000000u) != 0u)) & 0xFFFFu;
+        let write16 = (~keep16) & 0xFFFFu;
+        var mask32 = 0u;
+        var val32 = 0u;
+        if (in_lo) {
+            let c0 = rgba_frame(psm, pack(textureLoad(color_in, vec2<i32>(i32(x_lo), i32(y)), 0))) & 0xFFFFu;
+            mask32 = mask32 | write16;
+            val32 = val32 | (c0 & write16);
+        }
+        if (in_hi) {
+            let c1 = rgba_frame(psm, pack(textureLoad(color_in, vec2<i32>(i32(x_hi), i32(y)), 0))) & 0xFFFFu;
+            mask32 = mask32 | (write16 << 16u);
+            val32 = val32 | ((c1 & write16) << 16u);
+        }
+        if (mask32 == 0u) {
+            return;
+        }
+        let l = locate(psm, prm(0u), prm(1u), x_lo, y);
+        var w = val32;
+        if (mask32 != 0xFFFFFFFFu) {
+            w = (atomicLoad(&vram[l.word]) & ~mask32) | val32;
+        }
+        atomicStore(&vram[l.word], w);
+        return;
+    }
     var xy: vec2<u32>;
     if (!box_pixel(gid, &xy)) {
         return;
     }
-    let psm = prm(2u);
     let c = pack(textureLoad(color_in, vec2<i32>(xy), 0));
     var keep = prm(8u);
     if (psm == 0x01u) {
         keep = keep | 0xFF000000u;  // a 24-bit frame keeps bits 24 to 31 of the word
-    }
-    if (is16(psm)) {
-        keep = rgba_frame(psm, keep) | select(0u, 0x8000u, (keep & 0x80000000u) != 0u);
     }
     write_owned(psm, prm(0u), prm(1u), xy.x, xy.y, rgba_frame(psm, c), keep);
 }

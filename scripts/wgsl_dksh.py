@@ -121,6 +121,69 @@ def single_exit(glsl: str) -> str:
     return glsl.replace("void main()", "void ps2_body()") + "\nvoid main() {\n    ps2_body();\n}\n"
 
 
+def _find_call_args(text: str, open_idx: int):
+    """Return (arg0, arg1, close_idx) for a two-argument call whose '(' is at open_idx, or None."""
+    depth = 0
+    comma = -1
+    for i in range(open_idx, len(text)):
+        c = text[i]
+        if c in "([":
+            depth += 1
+        elif c in ")]":
+            depth -= 1
+            if depth == 0:
+                if comma < 0:
+                    return None
+                return text[open_idx + 1:comma], text[comma + 1:i], i
+        elif c == "," and depth == 1 and comma < 0:
+            comma = i
+    return None
+
+
+def deatomize_load_store(glsl: str) -> str:
+    """Lower naga's fake load/store atomics (atomicOr(x, 0u) and standalone atomicExchange(x, v);) to plain L1-cached accesses."""
+    for name in ("atomicOr(", "atomicExchange("):
+        out = []
+        pos = 0
+        while True:
+            idx = glsl.find(name, pos)
+            if idx < 0:
+                out.append(glsl[pos:])
+                break
+            # Ensure whole identifier match (not a suffix of another name)
+            if idx > 0 and (glsl[idx - 1].isalnum() or glsl[idx - 1] == "_"):
+                out.append(glsl[pos:idx + len(name)])
+                pos = idx + len(name)
+                continue
+            parsed = _find_call_args(glsl, idx + len(name) - 1)
+            if not parsed:
+                out.append(glsl[pos:idx + len(name)])
+                pos = idx + len(name)
+                continue
+            arg0, arg1, close_idx = parsed
+            if name == "atomicOr(":
+                if arg1.strip() == "0u":
+                    out.append(glsl[pos:idx])
+                    out.append(arg0.strip())
+                    pos = close_idx + 1
+                    continue
+            else:  # atomicExchange(
+                # Only replace standalone statements: preceded by whitespace/newline and followed by ';'
+                line_start = glsl.rfind("\n", 0, idx) + 1
+                before = glsl[line_start:idx]
+                after = glsl[close_idx + 1:].lstrip(" \t")
+                if before.strip() == "" and after.startswith(";"):
+                    semi_idx = glsl.find(";", close_idx + 1)
+                    out.append(glsl[pos:idx])
+                    out.append(f"{arg0.strip()} = {arg1.strip()};")
+                    pos = semi_idx + 1
+                    continue
+            out.append(glsl[pos:idx + len(name)])
+            pos = idx + len(name)
+        glsl = "".join(out)
+    return glsl
+
+
 def compile_program(naga, uam, wgsl_path: Path, wgsl_text: str, entry: str, stage: str, tmp: str):
     ext, uam_stage = STAGES[stage]
     glsl = Path(tmp) / f"{entry}.{ext}"
@@ -129,7 +192,7 @@ def compile_program(naga, uam, wgsl_path: Path, wgsl_text: str, entry: str, stag
                        capture_output=True, text=True)
     if r.returncode != 0 or not glsl.is_file():
         sys.exit(f"naga failed on {wgsl_path.name}:{entry}:\n{r.stdout}{r.stderr}")
-    norm_glsl = single_exit(add_bindings(glsl.read_text(encoding="utf-8"), wgsl_text))
+    norm_glsl = deatomize_load_store(single_exit(add_bindings(glsl.read_text(encoding="utf-8"), wgsl_text)))
     if stage == "frag" and entry not in DEPTH_WRITE_ALLOWLIST and "gl_FragDepth" in norm_glsl:
         sys.exit(f"Early-Z/ZCULL violation: {wgsl_path.name}:{entry} writes gl_FragDepth")
     glsl.write_text(norm_glsl, encoding="utf-8", newline="\n")

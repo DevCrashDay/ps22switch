@@ -198,7 +198,7 @@ WGPUComputePipeline pipeline_of(const Command &c) {
 bool g_hw = false;
 constexpr std::uint32_t kHwSize = 2048;
 // One colour and depth image per buffer set the game is switching between: PS2_GS_HW_SLOTS=<1..4>, 1 by default.
-constexpr int kHwSlots = 4;
+constexpr int kHwSlots = 8;
 int g_hw_slots = 1;
 struct HwSurface {
     WGPUTexture color = nullptr, depth = nullptr;
@@ -3502,16 +3502,23 @@ void hw_write_back(int slot) {
                                   static_cast<std::uint32_t>(h.dx1) | (static_cast<std::uint32_t>(h.dy1) << 16)};
     const std::uint32_t across = static_cast<std::uint32_t>(h.dx1 - h.dx0 + 8) / 8, down = static_cast<std::uint32_t>(h.dy1 - h.dy0 + 8) / 8;
     const std::uint32_t param = push_params({h.fbp, h.fbw, h.fpsm, h.zbp, h.zpsm, box[0], box[1], z_max(h.zpsm), h.fbmsk, 0u});
-    Command back{kRaster, across, down, param};
-    // PS2_HW_LOAD_PG=1: page-at-a-time writeback for 32-bit unmasked boxes (hw_writeback_pg)
-    static const bool load_pg = os::env("PS2_HW_LOAD_PG") == "1";
-    if (load_pg && (h.fpsm == 0u || h.fpsm == 0x30u || h.fpsm == 0x01u || h.fpsm == 0x31u) && h.fbmsk == 0u) {
-        back.hw = 6;
-        back.x = static_cast<std::uint32_t>(((h.dx1 | 63) - (h.dx0 & ~63)) / 64 + 1);
-        back.y = static_cast<std::uint32_t>(((h.dy1 | 31) - (h.dy0 & ~31)) / 32 + 1);
-    } else back.hw = 2;
-    back.slot = hw_zslot(slot, h.zpsm);
-    g_commands.push_back(back);
+    if (h.dirty) {
+        Command back{kRaster, across, down, param};
+        // PS2_HW_LOAD_PG=1: page-at-a-time writeback for 32-bit unmasked boxes (hw_writeback_pg)
+        static const bool load_pg = os::env("PS2_HW_LOAD_PG") == "1";
+        const bool is16 = h.fpsm == 0x02u || h.fpsm == 0x0Au || h.fpsm == 0x32u || h.fpsm == 0x3Au;
+        if (load_pg && (h.fpsm == 0u || h.fpsm == 0x30u || h.fpsm == 0x01u || h.fpsm == 0x31u) && h.fbmsk == 0u) {
+            back.hw = 6;
+            back.x = static_cast<std::uint32_t>(((h.dx1 | 63) - (h.dx0 & ~63)) / 64 + 1);
+            back.y = static_cast<std::uint32_t>(((h.dy1 | 31) - (h.dy0 & ~31)) / 32 + 1);
+        } else {
+            back.hw = 2;
+            if (is16) back.x = static_cast<std::uint32_t>(((h.dx1 | 15) - (h.dx0 & ~15) + 1) / 16);
+        }
+        back.slot = hw_zslot(slot, h.zpsm);
+        g_commands.push_back(back);
+        ++g_hw_why.back_colour;
+    }
     const bool back_depth_made = h.zdirty;
     if (h.zdirty) {
         const std::uint32_t depth_param = push_params({h.fbp, h.fbw, h.fpsm, h.zbp, h.zpsm, box[0], box[1], z_max(h.zpsm), h.fbmsk, 1u});
@@ -3520,7 +3527,6 @@ void hw_write_back(int slot) {
         depth_back.slot = hw_zslot(slot, h.zpsm);
         g_commands.push_back(depth_back);
     }
-    ++g_hw_why.back_colour;
     g_hw_why.back_depth += back_depth_made;
     h.dirty = h.zdirty = false;
     h.dx0 = h.dy0 = 0;
@@ -4128,11 +4134,13 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
     const int split_mode = hw_split_mode();
     static thread_local std::vector<std::uint64_t> memo;  // per setup: key | fix << 32, or ~0 not yet known
     memo.assign(b.setups.size() / kSetupWords, ~0ull);
+    bool color_written = false;
     for (std::uint32_t i = 0; i < prims; ++i) {
         const std::uint32_t *rec = heads + static_cast<std::size_t>(i) * kHeadWords;
         if (const std::uint64_t m = memo[rec[0]]; m != ~0ull) {
             keys[i] = static_cast<std::uint32_t>(m);
             fixes[i] = static_cast<std::uint32_t>(m >> 32);
+            if (((keys[i] >> 21) & 15u) != 15u) color_written = true;
             continue;
         }
         const std::uint32_t *s = b.setups.data() + static_cast<std::size_t>(rec[0]) * kSetupWords;
@@ -4174,6 +4182,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         else if (!(s[0] & 2u)) variant = 2u;
         else if (!(dec_generic & 1u) && g_arena.data()[setup_offset + static_cast<std::size_t>(rec[0]) * kSetupWords + 24] != 0xFFFFFFFFu) variant = 3u;
         const std::uint32_t ch = hw_fbmsk_channels(s[4], b.fpsm, nullptr);
+        if (ch != 0u) color_written = true;
         keys[i] = key | (variant << 13) | (((~ch) & 15u) << 21);
         // bit 20: CT32 opaque variant (hw_fs_ct32): opaque textured, PSMCT32, no fog, no AEM (shade_ct32)
         static const bool ct32_var = os::env("PS2_HW_CT32") == "1";
@@ -4225,18 +4234,20 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
     pass.slot = hw_zslot(slot, b.zpsm);
     g_hw_passes.push_back(std::move(pass));
     g_commands.push_back(draw);
-    if (!h.dirty && !h.zdirty) {
-        h.dx0 = x0;
-        h.dy0 = y0;
-        h.dx1 = x1;
-        h.dy1 = y1;
-    } else {
-        h.dx0 = std::min(h.dx0, x0);
-        h.dy0 = std::min(h.dy0, y0);
-        h.dx1 = std::max(h.dx1, x1);
-        h.dy1 = std::max(h.dy1, y1);
+    if (color_written || b.zwrite) {
+        if (!h.dirty && !h.zdirty) {
+            h.dx0 = x0;
+            h.dy0 = y0;
+            h.dx1 = x1;
+            h.dy1 = y1;
+        } else {
+            h.dx0 = std::min(h.dx0, x0);
+            h.dy0 = std::min(h.dy0, y0);
+            h.dx1 = std::max(h.dx1, x1);
+            h.dy1 = std::max(h.dy1, y1);
+        }
     }
-    h.dirty = true;
+    h.dirty = h.dirty || color_written;
     h.zdirty = h.zdirty || b.zwrite;
     h.fbmsk = fbmsk;
     if (fbmsk != 0u) {
