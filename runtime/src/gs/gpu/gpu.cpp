@@ -3775,6 +3775,68 @@ static inline std::uint32_t hw_fbmsk_channels(std::uint32_t fbmsk, std::uint32_t
     return 15u;
 }
 
+void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1, int by1, bool need_z) {
+    const Range mine_c = region(b.fbp, b.fbw, b.fpsm, bx0, by0, bx1, by1);
+    const Range mine_z = region(b.zbp, b.fbw, b.zpsm, bx0, by0, bx1, by1);
+    for (int i = 0; i < g_hw_slots; ++i) {
+        HwImages &t = g_hw_slot[i];
+        if (i == slot || !t.valid) continue;
+        const Range theirs_c = region(t.fbp, t.fbw, t.fpsm, t.rx0, t.ry0, t.rx1, t.ry1);
+        const Range theirs_z = region(t.zbp, t.fbw, t.zpsm, t.rx0, t.ry0, t.rx1, t.ry1);
+        const bool c_hit = theirs_c.overlaps(mine_c.lo, mine_c.hi) || (b.zwrite && theirs_c.overlaps(mine_z.lo, mine_z.hi));
+        const bool z_hit = t.zloaded && (theirs_z.overlaps(mine_c.lo, mine_c.hi) ||
+                                         (b.zwrite && theirs_z.overlaps(mine_z.lo, mine_z.hi)));
+        if (!c_hit && !z_hit) continue;
+        // PS2_GS_HW_PARTIAL: keep the pair, mark the overlap stale instead of dropping it (the write-back below
+        // puts its drawn part in video memory first; the next draw into it reloads the rect)
+        static const bool partial = ps2::os::env("PS2_GS_HW_PARTIAL") != "0";
+        if (partial) {
+            hw_write_back(i);
+            const bool same_layout = t.fbp == b.fbp && t.fbw == b.fbw && t.fpsm == b.fpsm;
+            const int ox0 = same_layout ? std::max(t.rx0, bx0) : t.rx0;
+            const int oy0 = same_layout ? std::max(t.ry0, by0) : t.ry0;
+            const int ox1 = same_layout ? std::min(t.rx1, bx1) : t.rx1;
+            const int oy1 = same_layout ? std::min(t.ry1, by1) : t.ry1;
+            if (ox0 <= ox1 && oy0 <= oy1) {
+                if (c_hit) {
+                    ++g_hw_why.part_c;
+                    if (t.stale) {
+                        t.sx0 = std::min(t.sx0, ox0);
+                        t.sy0 = std::min(t.sy0, oy0);
+                        t.sx1 = std::max(t.sx1, ox1);
+                        t.sy1 = std::max(t.sy1, oy1);
+                    } else {
+                        t.sx0 = ox0;
+                        t.sy0 = oy0;
+                        t.sx1 = ox1;
+                        t.sy1 = oy1;
+                        t.stale = true;
+                    }
+                }
+                if (z_hit) {
+                    ++g_hw_why.part_z;
+                    if (t.zstale) {
+                        t.zs0 = std::min(t.zs0, ox0);
+                        t.zy0 = std::min(t.zy0, oy0);
+                        t.zs1 = std::max(t.zs1, ox1);
+                        t.zy1 = std::max(t.zy1, oy1);
+                    } else {
+                        t.zs0 = ox0;
+                        t.zy0 = oy0;
+                        t.zs1 = ox1;
+                        t.zy1 = oy1;
+                        t.zstale = true;
+                    }
+                }
+            }
+        } else {
+            ++g_hw_why.overlap_drop;
+            hw_write_back(i);
+            t.valid = false;
+        }
+    }
+}
+
 unsigned long long g_runs_all = 0, g_runs_split = 0, g_runs_split_blend = 0, g_prims_split = 0, g_prims_all = 0;
 void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offset, std::uint32_t prims) {
     const int x0 = std::clamp(b.minx, 0, static_cast<int>(kHwSize) - 1), y0 = std::clamp(b.miny, 0, static_cast<int>(kHwSize) - 1);
@@ -3986,43 +4048,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
                 ly1 = std::max(ly1, std::min(static_cast<int>((sc[11] >> 16) & 0x7FFu), last));
             }
         }
-        for (int i = 0; i < g_hw_slots; ++i) {
-            HwImages &t = g_hw_slot[i];
-            if (i == slot || !t.valid) continue;
-            const Range mine[2] = {region(b.fbp, b.fbw, b.fpsm, lx0, ly0, lx1, ly1), region(b.zbp, b.fbw, b.zpsm, lx0, ly0, lx1, ly1)};
-            const Range theirs[2] = {region(t.fbp, t.fbw, t.fpsm, t.rx0, t.ry0, t.rx1, t.ry1), region(t.zbp, t.fbw, t.zpsm, t.rx0, t.ry0, t.rx1, t.ry1)};
-            bool shared = false;
-            for (int m = 0; m < (need_z ? 2 : 1); ++m)
-                for (int n = 0; n < (t.zloaded ? 2 : 1); ++n) shared = shared || theirs[n].overlaps(mine[m].lo, mine[m].hi);
-            if (shared) {
-                // PS2_GS_HW_PARTIAL: keep the pair, mark the overlap stale instead of dropping it (the write-back below
-                // puts its drawn part in video memory first; the next draw into it reloads the rect)
-                static const bool partial = ps2::os::env("PS2_GS_HW_PARTIAL") != "0";
-                if (partial) {
-                    ++g_hw_why.part_c;
-                    hw_write_back(i);
-                    const int ox0 = std::max(t.rx0, lx0), oy0 = std::max(t.ry0, ly0), ox1 = std::min(t.rx1, lx1), oy1 = std::min(t.ry1, ly1);
-                    if (ox0 <= ox1 && oy0 <= oy1) {
-                        if (t.stale) {
-                            t.sx0 = std::min(t.sx0, ox0);
-                            t.sy0 = std::min(t.sy0, oy0);
-                            t.sx1 = std::max(t.sx1, ox1);
-                            t.sy1 = std::max(t.sy1, oy1);
-                        } else {
-                            t.sx0 = ox0;
-                            t.sy0 = oy0;
-                            t.sx1 = ox1;
-                            t.sy1 = oy1;
-                            t.stale = true;
-                        }
-                    }
-                } else {
-                    ++g_hw_why.overlap_drop;
-                    hw_write_back(i);
-                    t.valid = false;
-                }
-            }
-        }
+        hw_invalidate_overlaps(slot, b, lx0, ly0, lx1, ly1, need_z);
         load = push_params({b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, static_cast<std::uint32_t>(lx0) | (static_cast<std::uint32_t>(ly0) << 16),
                             static_cast<std::uint32_t>(lx1) | (static_cast<std::uint32_t>(ly1) << 16), z_max(b.zpsm), fbmsk, 0u});
         Command fill{kRaster, static_cast<std::uint32_t>(lx1 - lx0 + 8) / 8, static_cast<std::uint32_t>(ly1 - ly0 + 8) / 8, load};
@@ -4049,6 +4075,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         h.ry0 = ly0;
         h.rx1 = lx1;
         h.ry1 = ly1;
+    } else {
+        hw_invalidate_overlaps(slot, b, x0, y0, x1, y1, need_z);
     }
     if (inside && h.stale) {
         // PS2_GS_HW_PARTIAL: reload the rect an upload changed under this pair (see hw_touch), colour only, before drawing here
