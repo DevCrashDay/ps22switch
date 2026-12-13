@@ -112,6 +112,7 @@ else()
         runtime/src/overlay_capture.cpp
         runtime/src/coverage_stream.cpp
         runtime/src/cov_verifier.cpp
+        runtime/src/opt_kernels/neon_kernels.cpp
         runtime/src/config.cpp
         runtime/src/gs/gpu/dirty_pages.cpp
         runtime/src/gs/gpu/clut_atlas.cpp
@@ -249,6 +250,9 @@ if(NOT EMSCRIPTEN)
     # Phase 3 M3.4: Gate 3 speculative runtime CoV verifier test: ninja ps2covtest
     add_executable(ps2covtest EXCLUDE_FROM_ALL tests/test_cov_verifier.cpp runtime/src/cov_verifier.cpp)
     target_include_directories(ps2covtest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
+    # Phase 3 M4.2: verified NEON override kernels test: ninja ps2optkerneltest
+    add_executable(ps2optkerneltest EXCLUDE_FROM_ALL tests/test_opt_kernels.cpp runtime/src/opt_kernels/neon_kernels.cpp)
+    target_include_directories(ps2optkerneltest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/opt_kernels")
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
         target_link_libraries(ps2crttest PRIVATE synchronization)

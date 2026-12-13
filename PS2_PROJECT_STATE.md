@@ -603,6 +603,20 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - `runtime/src/cov_verifier.{hpp,cpp}` & `tests/test_cov_verifier.cpp` (`ps2covtest`): `PS2_COV_VERIFY=1` side-by-side register/memory store verifier (`10,000` steps, `0` divergences; JSON reproducer on `--inject-bug`).
   - `scripts/ci_verify_kernel.py`: unified runner emitting SHA-256 signed receipt (`18d835d1c9aedfb105923808d240838e3d8d7264d491a359f2fb4fa3930e0cca`) and `--test-mutation` (`all_mutations_caught: true`, 4/4 `exit_code=1`).
 
+### Phase 3 Milestone 4 — Hardware-Feedback AI Superoptimization (Cortex-A57 NEON & Maxwell Shaders)
+- **Status**: COMPLETE (all host Gate 1–3 + FLIP + `.dksh` spill checks green; Switch 1x & 2x validated; SD card restored).
+- **Artifacts**:
+  - `tools/extract_hotspots.py`: extracted top 25 EE/VU/runtime symbols from `D:\ps2\t5_order.ld` and top 5 Maxwell GM20B shaders from `runtime/src/gs/gpu/deko/dksh_table.cpp` (`p3m4_hotspots.json`).
+  - `runtime/src/opt_kernels/neon_kernels.{hpp,cpp}` & `tests/test_opt_kernels.cpp` (`ps2optkerneltest`): clean-room hash-dispatched 4-vertex unrolled `<arm_neon.h>` kernels (`ps2_vec4_mat4_transform_batch4`, `ps2_mmi_paddw_batch`, `ps2_mmi_pmaxw_batch`, `ps2_vu_skin_blend4`, 100k-vert bit-exact + 35.60 ms bench).
+  - `tools/evolve_neon.py`: `devkitA64` `-O3 -mcpu=cortex-a57` loop; accepted `unroll4_neon_fused` (164 B, 0 spills, 0 lane transfers) and `unroll8_high_reg_pressure` (244 B), rejected `unroll1_scalar_lane_extract` (`stack_spills=4`).
+  - `tools/tune_maxwell_shaders.py`: GM20B Coder+Judge (`--max-iters 6`, max 35 GPRs, 0 `hw_*` spills, FLIP mean `0.0`); accepted `tile_8x8_warp32_shared16k`, `tile_4x8_warp32_shared8k`, `tile_4x8_ballot_stage`; rejected `tile_4x4_subwarp16_shared4k` (`not_warp_aligned`), `tile_16x16_unrolled_spill` (`gpr_pressure_exceeds_64(72)`), `tile_8x8_overshared_112k` (`shared_mem_exceeds_96KB(114688B)`).
+  - `scripts/ci_verify_kernel.py`: `phase3_m4_opt_kernels` Gate 1–3 + FLIP receipt SHA-256 `9e0ada89c07e4fe99aef18472d93a006278a0a8a856e0f38a864b26d13d77f7a` (`all_passed: true`).
+- **Switch Validation (`t5_p3m4_1x.log`, `t5_p3m4_2x.log`)**:
+  - Build: `ps2run.nro` (`60,393,669` B), `start-check` `_start == 0000000000000000`, `gen-check` PASS (`241 EE units, 6 VU files`), `check_dksh_spills.py` PASS (`32` shaders, `0` `hw_*` local spills).
+  - **1x (`t5_p3m4_1x.log`)**: `n=139`, `58.7` avg / `59.0` med FPS, `16.95` ms med / `17.95` ms p99, rendering avg `298 ms/s`, FLIP vs `p3m2_fight.png` mean `0.02685` / max `0.68216`.
+  - **2x (`PS2_SCALE=2`, `t5_p3m4_2x.log`)**: `n=86`, `57.6` avg / `59.9` med FPS (`~46.9` fps in heavy scene tail), `16.69` ms med / `21.41` ms p99, rendering avg `325 ms/s`, `0` VU1 interpreted, `heap 558.0 MiB`.
+- **Card restored**: `Tekken-5.nro` SHA-256 `f6addaea5206...`, `launch.txt` SHA-256 `2850647ee170...` (verified via `hash_file`).
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,
