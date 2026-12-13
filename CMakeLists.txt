@@ -113,6 +113,9 @@ else()
         runtime/src/coverage_stream.cpp
         runtime/src/cov_verifier.cpp
         runtime/src/hle/override_registry.cpp
+        runtime/src/hle/kinetica_hle.cpp
+        runtime/src/hle/renderware_hle.cpp
+        runtime/src/hle/hd_textures.cpp
         runtime/src/opt_kernels/neon_kernels.cpp
         runtime/src/config.cpp
         runtime/src/gs/gpu/dirty_pages.cpp
@@ -260,6 +263,12 @@ if(NOT EMSCRIPTEN)
     # Phase 4 M3: Clean-room HLE override registry test: ninja ps2p4m3test
     add_executable(ps2p4m3test EXCLUDE_FROM_ALL tests/test_phase4_m3.cpp runtime/src/hle/override_registry.cpp runtime/src/config.cpp)
     target_include_directories(ps2p4m3test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
+    # Phase 4 M4: Kinetica + RenderWare HLE + HD texture pack test: ninja ps2p4m4test
+    add_executable(ps2p4m4test EXCLUDE_FROM_ALL tests/test_phase4_m4.cpp
+        runtime/src/hle/override_registry.cpp runtime/src/hle/kinetica_hle.cpp
+        runtime/src/hle/renderware_hle.cpp runtime/src/hle/hd_textures.cpp
+        runtime/src/config.cpp runtime/src/opt_kernels/neon_kernels.cpp)
+    target_include_directories(ps2p4m4test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
         target_link_libraries(ps2crttest PRIVATE synchronization)

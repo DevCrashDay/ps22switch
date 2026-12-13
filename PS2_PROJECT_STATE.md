@@ -661,6 +661,19 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - `tools/match_middleware.py`: clean-room RenderWare 3.x / Kinetica / Snowblind / Tri-Ace scanner emitting `hle_hooks.txt` (zero copyrighted ELF bytes).
   - `tests/test_phase4_m3.cpp` (`ps2p4m3test`): `phase4_m3: PASS (hooks=2, ee_hits=1, gs_hits=1, hash_mismatches=1)`.
 
+### Phase 4 Milestone 4 — Kinetica & RenderWare 3.x HLE Plugins, HD Texture Registry & All-4-Game Switch Validation
+- **Status**: COMPLETE (all host Gate 1–3 + `uam` HLE shader checks PASS; all 4 Switch titles rebuilt, permanently deployed to SD card, and verified live on hardware).
+- **Artifacts**:
+  - `runtime/src/gs/gpu/hle_shaders/{kinetica_postfx.wgsl, rw3_postfx.wgsl}`: clean-room single-pass fullscreen post-FX shaders (`uam` verified: `1280 B / 17 GPRs / 0 B spill` and `1024 B / 12 GPRs / 0 B spill`, zero `gl_FragDepth`).
+  - `runtime/src/hle/{kinetica_hle.cpp, renderware_hle.cpp, hd_textures.hpp, hd_textures.cpp}`: Kinetica & RenderWare 3.x HLE overrides (`PS2_HLE_OVERRIDES=1|0` + unknown-pipe fallback + NEON `RwMatrixTransformFast`) and bounded-budget HD texture pack hash registry (`sdmc:/switch/ps22switch/textures/<game_id>/`).
+  - `tests/test_phase4_m4.cpp` (`ps2p4m4test`): `phase4_m4: PASS (hooks=6, hd_entries=1, hd_bytes=524288)`.
+  - `scripts/ci_verify_kernel.py --kernel phase4_m4_release`: PASS (`all_passed: true`).
+- **All-4-Game Switch Hardware Verification (`1785 / 921.6 / 1600 MHz`, `backend=deko3d`, `runtime_shader_compiles=0`, `early_z=true`, `_start == 0`)**:
+  - **Tekken 5** (`t5_p4m4.log`, `84b6d8f105b0...`, `60,401,861` B): `58.9` avg / `59.9` med FPS, `16.69` ms med / `18.25` ms p99, cold boot `371.0 ms`, `heap 513.2 MiB`, `0` VU1 fallbacks, clean Practice fight (`t5_p4m4_fight.jpg`).
+  - **Tekken Tag Tournament** (`ttt1_p4m4.log`, `184f7b303ab6...`, `36,341,957` B): `56.4` avg / `55.8` med FPS, `17.94` ms med / `25.00` ms p99, cold boot `553.0 ms`, `heap 511.3 MiB`, `0` VU1 fallbacks, clean Practice fight (`ttt1_p4m4_live.jpg`).
+  - **Tekken 4** (`t4_p4m4.log`, `6efc31d16502...`, `40,274,117` B): `54.0` avg / `59.9` med FPS, `16.69` ms med / `25.71` ms p99, cold boot `526.8 ms`, `heap 514.1 MiB`, clean title screen (`t4_p4m4_live.jpg`).
+  - **God of War II** (`gow2_p4m4.log`, `8f4f141fd43c...`, `49,637,573` B): `51.0` avg / `59.9` med FPS, `16.69` ms med / `26.32` ms p99, cold boot `728.1 ms`, `heap 474.7 MiB`, `0` VU1 fallbacks, clean Kratos title screen (`gow2_p4m4_live.jpg`).
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,
