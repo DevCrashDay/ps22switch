@@ -4046,8 +4046,13 @@ int hw_find_rt_slot(const Batch &b, int &rx0_out, int &ry0_out, int &rx1_out, in
             const std::uint32_t src_bw = std::max<std::uint32_t>(1u, src.fbw);
             const std::uint32_t t_bw = std::max<std::uint32_t>(1u, tbw);
             if (delta_pages == 0u && t_bw == src_bw) {
-                if (tx_min < src.rx0 || tx_max > src.rx1 || ty_min < src.ry0 || ty_max > src.ry1) continue;
-                mx0 = tx_min; my0 = ty_min; mx1 = tx_max; my1 = ty_max;
+                if (wm_u == 1u && wm_v == 1u) {
+                    if (tx_min < src.rx0 || tx_max > src.rx1 + 2 || ty_min < src.ry0 || ty_max > src.ry1 + 2) continue;
+                    mx0 = tx_min; my0 = ty_min; mx1 = std::min(tx_max, src.rx1); my1 = std::min(ty_max, src.ry1);
+                } else {
+                    if (tx_min < src.rx0 || tx_max > src.rx1 || ty_min < src.ry0 || ty_max > src.ry1) continue;
+                    mx0 = tx_min; my0 = ty_min; mx1 = tx_max; my1 = ty_max;
+                }
             } else {
                 bool ok = true;
                 int bx0 = 2048, by0 = 2048, bx1 = -1, by1 = -1;
@@ -4437,8 +4442,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
             if (lo <= dlx0 && hi >= dlx1) load_z = false;
         }
     }
-    // word 4: the 16-bit depth image's rounding made a truncation like the GS's (hw_vs); words 6-7: RT source base & bw
-    HwPass pass{pass_load, push_params({prim_offset, setup_offset, kHwSize, kHwSize, hw_zslot(slot, b.zpsm) >= static_cast<std::uint32_t>(kHwSlots) ? 1u : 0u, 0u, rt_slot >= 0 ? g_hw_slot[rt_slot].fbp * 256u : 0u, rt_slot >= 0 ? std::max<std::uint32_t>(1u, g_hw_slot[rt_slot].fbw) : 0u}), load_z, x0, y0, x1, y1, dlx0, dly0, dlx1, dly1, {}};
+    // word 4: the 16-bit depth image's rounding made a truncation like the GS's (hw_vs); words 6-8: RT source base, bw & max coords
+    HwPass pass{pass_load, push_params({prim_offset, setup_offset, kHwSize, kHwSize, hw_zslot(slot, b.zpsm) >= static_cast<std::uint32_t>(kHwSlots) ? 1u : 0u, 0u, rt_slot >= 0 ? g_hw_slot[rt_slot].fbp * 256u : 0u, rt_slot >= 0 ? std::max<std::uint32_t>(1u, g_hw_slot[rt_slot].fbw) : 0u, rt_slot >= 0 ? (static_cast<std::uint32_t>(g_hw_slot[rt_slot].rx1) | (static_cast<std::uint32_t>(g_hw_slot[rt_slot].ry1) << 16)) : 0u}), load_z, x0, y0, x1, y1, dlx0, dly0, dlx1, dly1, {}};
     pass.rt_slot = rt_slot;
     pass.rt_copy = (rt_slot >= 0 && rt_slot == slot);
     if (pass.rt_copy) {

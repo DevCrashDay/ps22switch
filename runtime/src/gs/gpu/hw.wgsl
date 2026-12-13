@@ -532,12 +532,15 @@ fn sample(t: Tex, uin: f32, vin: f32) -> vec4<i32> {
     return vec4<i32>(clamp(mix(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
 }
 
-fn fetch_rt_f(t: Tex, xi: i32, yi: i32, simple: bool, delta_pages: u32, src_bw: u32) -> vec4<f32> {
+fn fetch_rt_f(t: Tex, xi: i32, yi: i32, simple: bool, delta_pages: u32, src_bw: u32, src_max: u32) -> vec4<f32> {
     let x = u32(wrap_coord(xi, 1 << t.tw, mode(t, 24u, 2u), t.minu, t.maxu));
     let y = u32(wrap_coord(yi, 1 << t.th, mode(t, 26u, 2u), t.minv, t.maxv));
     var sx = x;
     var sy = y;
-    if (!simple) {
+    if (simple) {
+        sx = min(sx, src_max & 0xFFFFu);
+        sy = min(sy, src_max >> 16u);
+    } else {
         let p = delta_pages + (x >> 6u) + (y >> 5u) * t.tf.per_row;
         sx = (p % src_bw) * 64u + (x & 63u);
         sy = (p / src_bw) * 32u + (y & 31u);
@@ -564,10 +567,11 @@ fn fetch_rt_f(t: Tex, xi: i32, yi: i32, simple: bool, delta_pages: u32, src_bw: 
 fn sample_rt(t: Tex, uin: f32, vin: f32) -> vec4<i32> {
     let src_base = prm(6u);
     let src_bw = prm(7u);
+    let src_max = prm(8u);
     let delta_pages = (t.tf.base - src_base) >> 13u;
     let simple = delta_pages == 0u && t.tf.per_row == src_bw;
     if (!has(t, F_BILINEAR)) {
-        return vec4<i32>(fetch_rt_f(t, i32(floor(uin)), i32(floor(vin)), simple, delta_pages, src_bw));
+        return vec4<i32>(fetch_rt_f(t, i32(floor(uin)), i32(floor(vin)), simple, delta_pages, src_bw, src_max));
     }
     let u = uin - 0.5;
     let v = vin - 0.5;
@@ -575,8 +579,8 @@ fn sample_rt(t: Tex, uin: f32, vin: f32) -> vec4<i32> {
     let y0 = i32(floor(v));
     let fx = u - f32(x0);
     let fy = v - f32(y0);
-    let top = mix(fetch_rt_f(t, x0, y0, simple, delta_pages, src_bw), fetch_rt_f(t, x0 + 1, y0, simple, delta_pages, src_bw), fx);
-    let bottom = mix(fetch_rt_f(t, x0, y0 + 1, simple, delta_pages, src_bw), fetch_rt_f(t, x0 + 1, y0 + 1, simple, delta_pages, src_bw), fx);
+    let top = mix(fetch_rt_f(t, x0, y0, simple, delta_pages, src_bw, src_max), fetch_rt_f(t, x0 + 1, y0, simple, delta_pages, src_bw, src_max), fx);
+    let bottom = mix(fetch_rt_f(t, x0, y0 + 1, simple, delta_pages, src_bw, src_max), fetch_rt_f(t, x0 + 1, y0 + 1, simple, delta_pages, src_bw, src_max), fx);
     return vec4<i32>(clamp(mix(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
 }
 
