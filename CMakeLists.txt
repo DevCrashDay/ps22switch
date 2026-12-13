@@ -111,6 +111,10 @@ else()
         runtime/src/ee_live.cpp
         runtime/src/overlay_capture.cpp
         runtime/src/coverage_stream.cpp
+        runtime/src/config.cpp
+        runtime/src/gs/gpu/dirty_pages.cpp
+        runtime/src/gs/gpu/clut_atlas.cpp
+        runtime/src/gs/gpu/readback.cpp
         runtime/src/ipu/idct.cpp
         runtime/src/ipu/ipu.cpp
         runtime/src/gs/gs.cpp
@@ -235,6 +239,10 @@ if(NOT EMSCRIPTEN)
     # Phase 3 M1.3: clean-room texture cache & reinterpretation rules: ninja ps2hwtctest
     add_executable(ps2hwtctest EXCLUDE_FROM_ALL tests/test_hw_tc_rules.cpp)
     target_include_directories(ps2hwtctest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/gs/gpu")
+    # Phase 3 M2: draw buffering, 2D CLUT atlas, 4 KiB dirty-page epochs, tiered readbacks: ninja ps2p3m2test
+    add_executable(ps2p3m2test EXCLUDE_FROM_ALL tests/test_phase3_m2.cpp
+        runtime/src/config.cpp runtime/src/gs/gpu/dirty_pages.cpp runtime/src/gs/gpu/clut_atlas.cpp runtime/src/gs/gpu/readback.cpp)
+    target_include_directories(ps2p3m2test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/gs/gpu" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
         target_link_libraries(ps2crttest PRIVATE synchronization)

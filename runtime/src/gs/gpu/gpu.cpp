@@ -6,6 +6,7 @@
 #include "tiles.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
+#include "../../config.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 
@@ -8267,6 +8268,13 @@ void finish_downloads() {
 }
 
 void download(std::uint8_t *memory, std::uint32_t offset, std::uint32_t bytes) {
+    static const ps2::config::ReadbackMode rb_mode = [] {
+        const auto m = ps2::config::readback_mode();
+        if (m != ps2::config::ReadbackMode::Accurate)
+            std::fprintf(stderr, "[gpu] READ_FIFO mode: %s\n", ps2::config::readback_mode_name(m));
+        return m;
+    }();
+    if (rb_mode == ps2::config::ReadbackMode::Disabled) return;
     flush_all();
     if (g_live) hw::live_position(static_cast<std::uint32_t>(g_commands.size())), hw::live_reader(offset, static_cast<std::uint64_t>(offset) + bytes);
     if (g_scale == 1) {

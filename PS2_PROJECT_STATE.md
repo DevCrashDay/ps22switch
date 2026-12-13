@@ -581,6 +581,19 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - `[deko] mem: used 3185.1 MiB, heap 515.0 MiB (peak 515.0 MiB), ctrl_reclaimed 102420` (0 device-lost, 0 halts).
 - **Card restored**: `Tekken-5.nro` SHA-256 `f6addaea5206...`, `launch.txt` SHA-256 `2850647ee170...` (verified via `hash_file`).
 
+## Phase 3 — Milestone 2 (Draw Buffering, 2D CLUT Atlas, 4 KiB Dirty-Page Epochs & Tiered Readbacks, 2026-12-13)
+- **M2.1–M2.4 Components**:
+  - `runtime/src/gs/gpu/dirty_pages.{hpp,cpp}`: 4 KiB page write-stamp epoch tracker (`DirtyPageTracker`) across 4 MiB GS VRAM (1,024 pages) and 32 MiB EE RAM (8,192 pages) + FNV-1a range hash helper.
+  - `runtime/src/gs/gpu/clut_atlas.{hpp,cpp}`: ring-buffered 2D CLUT palette atlas (`1024 x 256` RGBA8 rows) keyed by `(cbp, cpsm, csa, is8, page_epoch)` with VRAM range invalidation.
+  - `runtime/src/gs/gpu/draw_buffer.hpp`: PCSX2 2.8-style draw coalescing (`push_draw` across CLUT rows when target/state match and no WAR hazard) + non-overlapping upload hoisting (`push_upload`).
+  - `runtime/src/config.{hpp,cpp}` & `runtime/src/gs/gpu/readback.{hpp,cpp}` + `gpu.cpp`: `PS2_READBACK_MODE` (`accurate`, `unsynchronized`, `shadow_probe`, `disabled`).
+- **Host gate (`tests/test_phase3_m2.cpp`, `ps2p3m2test`)**: **PASS** (`clut_hit=96.7%`, `draw_red=99.2%`, `barrier_red=100.0%`, `hoisted=40`; 4 KiB epoch isolation + all 4 readback modes verified).
+- **Switch hardware verification (`t5_p3m2.log`, `_start == 0`, 1785/921.6/1600 MHz)**:
+  - **57.2 fps** med (17.48 ms med / 17.57 ms p99, rendering 527 ms/s) — neutral-or-better vs M1 (`57.0 fps` / `17.54 ms` med / `17.70 ms` p99).
+  - FLIP (`p3_fight.png` vs `p3m2_fight.png`): mean **0.15795**, p95 **0.50521**, max **0.99735** (idle-pose jitter; screenshot identity verified).
+  - `[deko] mem: used 3185.1 MiB, heap 515.2 MiB (peak 515.2 MiB), ctrl_reclaimed 104800` (0 device-lost, 0 halts).
+- **Card restored**: `Tekken-5.nro` SHA-256 `f6addaea5206...`, `launch.txt` SHA-256 `2850647ee170...` (verified via `hash_file`).
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,
