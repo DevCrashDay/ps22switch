@@ -280,6 +280,7 @@ struct WGPUComputePipelineImpl {
     std::string entry_point;
     DkShader shader{};
     bool ready = false;  // false: no deko3d module for this entry point (it logs once)
+    bool writes_image = false;
 };
 
 struct WGPURenderPipelineImpl {
@@ -1098,6 +1099,7 @@ WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice d, WGPUComputePip
             p->entry_point = as_string(descriptor->compute.entryPoint);
             trace("  entry point named: %s (%zu characters)", p->entry_point.c_str(), p->entry_point.size());
             p->ready = load_program(d, p->entry_point, p->shader);
+            p->writes_image = (p->entry_point == "hw_load_color" || p->entry_point == "hw_load_color_pg");
             result = p;
         } catch (const std::exception &e) {
             std::fprintf(stderr, "[deko] a compute pipeline could not be made: %s\n", e.what());
@@ -1281,7 +1283,7 @@ void wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder p, std::uin
     dkCmdBufDispatchCompute(cmd, x, y, z);
     // WebGPU: each dispatch sees what the one before it wrote.
     if (heavy_barrier()) dkCmdBufBarrier(cmd, DkBarrier_Full, 31u);
-    else dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image);
+    else dkCmdBufBarrier(cmd, DkBarrier_Primitives, p->pipeline->writes_image ? DkInvalidateFlags_Image : 0);
     if (first != ~0u) {
         WGPUDeviceImpl *d = p->encoder->device;
         const std::uint32_t last = d->time_mark(cmd);

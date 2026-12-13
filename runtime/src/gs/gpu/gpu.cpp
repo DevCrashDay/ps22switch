@@ -7484,12 +7484,21 @@ WGPURenderPipeline hw_pipeline(std::uint32_t key) {
     std::uint32_t channels = (~((key >> 21) & 15u)) & 15u;
     bool write_color = channels != 0u, write_depth = test && depth >= 5;
     std::uint32_t ztest = test ? (depth - 1) & 3u : 1u;
-    const char *fs = g_dual_source ? kDualFs[variant] : (variant == 1u ? "hw_fs_single" : "hw_fs_single_opaque");
+    const auto is_src1 = [](WGPUBlendFactor f) {
+        return f == WGPUBlendFactor_Src1 || f == WGPUBlendFactor_OneMinusSrc1 ||
+               f == WGPUBlendFactor_Src1Alpha || f == WGPUBlendFactor_OneMinusSrc1Alpha;
+    };
+    const bool dual = g_dual_source && blend && (is_src1(state.color.srcFactor) || is_src1(state.color.dstFactor));
+    const char *fs = kDualFs[variant];
+    if (!dual) {
+        if (variant == 0u) fs = "hw_fs_single_opaque";
+        else if (variant == 1u) fs = "hw_fs_single";
+    }
     if ((key >> 20) & 1u) fs = "hw_fs_ct32";  // CT32 opaque variant (no fog/AEM; see hw.wgsl shade_ct32)
     const bool dec = variant == 3u;
     if (split && split != 3u && !blend) {
         const bool discards = (split == 1u) != (afail == 2u);
-        fs = discards ? (dec ? "hw_fs_dec_pass" : "hw_fs_pass") : (dec ? "hw_fs_dec_opaque" : "hw_fs_opaque");
+        fs = discards ? (dec ? "hw_fs_dec_pass" : "hw_fs_pass") : (dec ? "hw_fs_dec_opaque" : "hw_fs_single_opaque");
         if (split == 1u) {
             channels &= 8u;
             write_color = (afail == 3u) && (channels != 0u);
