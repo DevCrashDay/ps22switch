@@ -1281,7 +1281,7 @@ void wgpuComputePassEncoderDispatchWorkgroups(WGPUComputePassEncoder p, std::uin
     dkCmdBufDispatchCompute(cmd, x, y, z);
     // WebGPU: each dispatch sees what the one before it wrote.
     if (heavy_barrier()) dkCmdBufBarrier(cmd, DkBarrier_Full, 31u);
-    else dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
+    else dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image);
     if (first != ~0u) {
         WGPUDeviceImpl *d = p->encoder->device;
         const std::uint32_t last = d->time_mark(cmd);

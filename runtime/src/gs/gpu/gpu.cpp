@@ -198,7 +198,7 @@ WGPUComputePipeline pipeline_of(const Command &c) {
 bool g_hw = false;
 constexpr std::uint32_t kHwSize = 2048;
 // One colour and depth image per buffer set the game is switching between: PS2_GS_HW_SLOTS=<1..4>, 1 by default.
-constexpr int kHwSlots = 8;
+constexpr int kHwSlots = 16;
 int g_hw_slots = 1;
 struct HwSurface {
     WGPUTexture color = nullptr, depth = nullptr;
@@ -266,6 +266,7 @@ struct HwImages {
     int mx0 = 0, my0 = 0, mx1 = -1, my1 = -1;  // PS2_GS_HW_PARTIAL: rect drawn with a write mask (its pixels never reach video memory)
     std::uint64_t used = 0;                    // when it was last drawn into: the oldest pair is taken for a new buffer set
     bool masked = false;                       // a batch since the load drew with a write mask: the image has bits memory never gets
+    std::uint8_t written_planes = 0;           // bit 0: RGB written, bit 1: A written since last write-back
 };
 // No two valid pairs hold the same memory (hw_emit sees to it), so each can be written back on its own, in any order.
 HwImages g_hw_slot[kHwSlots];
@@ -723,9 +724,56 @@ bool uploads_overlap(const PreOp &a, const PreOp &b) {
 }
 
 // Uploads and CLUT loads run before the pending primitive batch unless they touch memory it reads or writes.
+struct PageMask {
+    std::uint64_t w[8] = {};
+    void clear() { std::memset(w, 0, sizeof w); }
+    void set(std::uint32_t page) {
+        const std::uint32_t p = page & 511u;
+        w[p >> 6] |= 1ull << (p & 63u);
+    }
+    void merge(const PageMask &o) {
+        for (int i = 0; i < 8; ++i) w[i] |= o.w[i];
+    }
+    bool overlaps(const PageMask &o) const {
+        for (int i = 0; i < 8; ++i)
+            if (w[i] & o.w[i]) return true;
+        return false;
+    }
+};
 std::vector<PreOp> g_pre;
 std::vector<Range> g_batch_reads;
 std::vector<std::uint8_t> g_batch_read_planes;
+std::vector<PageMask> g_batch_read_pages;
+std::vector<bool> g_batch_read_has_pages;
+
+void note_batch_read(const Range &rd, std::uint8_t tplanes, const PageMask *pm) {
+    if (g_batch_reads.empty() || g_batch_reads.back().lo != rd.lo || g_batch_reads.back().hi != rd.hi) {
+        bool known = false;
+        for (std::size_t i = 0; i < g_batch_reads.size(); ++i) {
+            if (g_batch_reads[i].lo <= rd.lo && rd.hi <= g_batch_reads[i].hi) {
+                g_batch_read_planes[i] |= tplanes;
+                if (g_batch_read_has_pages[i]) {
+                    if (pm) g_batch_read_pages[i].merge(*pm);
+                    else g_batch_read_has_pages[i] = false;
+                }
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            g_batch_reads.push_back(rd);
+            g_batch_read_planes.push_back(tplanes);
+            g_batch_read_pages.push_back(pm ? *pm : PageMask{});
+            g_batch_read_has_pages.push_back(pm != nullptr);
+        }
+    } else {
+        g_batch_read_planes.back() |= tplanes;
+        if (g_batch_read_has_pages.back()) {
+            if (pm) g_batch_read_pages.back().merge(*pm);
+            else g_batch_read_has_pages.back() = false;
+        }
+    }
+}
 
 // The words of graphics memory that the sprites of the open batch write, one bit per 32-bit word. The page and box tests that cut a batch
 // before a shape that reads what the batch draws are all that most shapes need, but a sprite that reads memory in another layout than the frame (Metal
@@ -1306,6 +1354,21 @@ Range pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y
     Range r;
     r.add(page(x0, y0), page(x1, y1) + 8192);
     return r;
+}
+
+PageMask page_mask_rect(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y0, int x1, int y1) {
+    PageMask m;
+    if (x0 > x1 || y0 > y1) return m;
+    std::uint32_t pw, ph;
+    page_size(psm, pw, ph);
+    const std::uint32_t per_row = std::max<std::uint32_t>(1u, bw * 64u / pw);
+    const std::uint32_t base = bp >> 5;
+    const int px0 = std::max(x0, 0) / static_cast<int>(pw), py0 = std::max(y0, 0) / static_cast<int>(ph);
+    const int px1 = std::max(x1, 0) / static_cast<int>(pw), py1 = std::max(y1, 0) / static_cast<int>(ph);
+    for (int py = py0; py <= py1; ++py)
+        for (int px = px0; px <= px1; ++px)
+            m.set(base + static_cast<std::uint32_t>(px) + static_cast<std::uint32_t>(py) * per_row);
+    return m;
 }
 
 void mark_rendered(const Range &r) {
@@ -3416,6 +3479,8 @@ void reset_batch() {
     b.setup_serial = 0;
     g_batch_reads.clear();
     g_batch_read_planes.clear();
+    g_batch_read_pages.clear();
+    g_batch_read_has_pages.clear();
     b.key = ~0ull;
     b.fbmsk = 0;
     b.minx = b.miny = 1 << 30;
@@ -3529,13 +3594,14 @@ void hw_write_back(int slot) {
     }
     g_hw_why.back_depth += back_depth_made;
     h.dirty = h.zdirty = false;
+    h.written_planes = 0;
     h.dx0 = h.dy0 = 0;
     h.dx1 = h.dy1 = -1;
 }
 
 // Something is about to read (and, with write, change) video memory in r: write back first when the images drew there, forget them when
 // it changes there
-void hw_touch(const Range &r, bool write, std::uint8_t planes = 3u, const PreOp *op = nullptr) {
+void hw_touch(const Range &r, bool write, std::uint8_t planes = 3u, const PreOp *op = nullptr, const PageMask *read_pages = nullptr) {
     if (write) hw_forget(r);
     if (!g_hw) return;
     for (int i = 0; i < g_hw_slots; ++i) {
@@ -3547,10 +3613,14 @@ void hw_touch(const Range &r, bool write, std::uint8_t planes = 3u, const PreOp 
             h.valid = false;
             continue;
         }
-        const std::uint8_t cp = psm_planes(h.fpsm);
+        const std::uint8_t cp = h.written_planes;
         const std::uint8_t zp = psm_planes(h.zpsm);
-        const bool c_drawn = h.dirty && (cp & planes) && region(h.fbp, h.fbw, h.fpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(r.lo, r.hi);
-        const bool z_drawn = h.zdirty && (zp & planes) && region(h.zbp, h.fbw, h.zpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(r.lo, r.hi);
+        const bool c_drawn = h.dirty && (cp & planes) &&
+                             (read_pages && !write ? page_mask_rect(h.fbp, h.fbw, h.fpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(*read_pages)
+                                                   : region(h.fbp, h.fbw, h.fpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(r.lo, r.hi));
+        const bool z_drawn = h.zdirty && (zp & planes) &&
+                             (read_pages && !write ? page_mask_rect(h.zbp, h.fbw, h.zpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(*read_pages)
+                                                   : region(h.zbp, h.fbw, h.zpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(r.lo, r.hi));
         if (c_drawn || z_drawn) {
             static const unsigned long long tl = std::getenv("PS2_GS_HW_LOG") ? std::strtoull(std::getenv("PS2_GS_HW_LOG"), nullptr, 10) : 0ull;
             if (tl && frame_count() >= tl && frame_count() < tl + 3)
@@ -3789,8 +3859,9 @@ void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1,
         if (i == slot || !t.valid) continue;
         const Range theirs_c = region(t.fbp, t.fbw, t.fpsm, t.rx0, t.ry0, t.rx1, t.ry1);
         const Range theirs_z = region(t.zbp, t.fbw, t.zpsm, t.rx0, t.ry0, t.rx1, t.ry1);
-        const bool c_hit = theirs_c.overlaps(mine_c.lo, mine_c.hi) || (b.zwrite && theirs_c.overlaps(mine_z.lo, mine_z.hi));
-        const bool z_hit = t.zloaded && (theirs_z.overlaps(mine_c.lo, mine_c.hi) ||
+        const bool c_write = b.fbmsk != 0xFFFFFFFFu && !(b.fpsm == 1u && (b.fbmsk & 0x00FFFFFFu) == 0x00FFFFFFu);
+        const bool c_hit = (c_write && theirs_c.overlaps(mine_c.lo, mine_c.hi)) || (b.zwrite && theirs_c.overlaps(mine_z.lo, mine_z.hi));
+        const bool z_hit = t.zloaded && ((c_write && theirs_z.overlaps(mine_c.lo, mine_c.hi)) ||
                                          (b.zwrite && theirs_z.overlaps(mine_z.lo, mine_z.hi)));
         if (!c_hit && !z_hit) continue;
         // PS2_GS_HW_PARTIAL: keep the pair, mark the overlap stale instead of dropping it (the write-back below
@@ -3856,7 +3927,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         for (std::size_t i = 0; i < b.setups.size() / kSetupWords && i < 6; ++i)
             std::fprintf(stderr, "[hwlog]   setup %zu: s0 %X s7 %X s4 %X\n", i, b.setups[i * kSetupWords], b.setups[i * kSetupWords + 7], b.setups[i * kSetupWords + 4]);
     // textures of this batch drawn into the images: to video memory first, the fragment shader reads them there
-    for (std::size_t i = 0; i < g_batch_reads.size(); ++i) hw_touch(g_batch_reads[i], false, g_batch_read_planes[i]);
+    for (std::size_t i = 0; i < g_batch_reads.size(); ++i)
+        hw_touch(g_batch_reads[i], false, g_batch_read_planes[i], nullptr, g_batch_read_has_pages[i] ? &g_batch_read_pages[i] : nullptr);
     // The first four words of each shape record (setup, kind, box corners), side by side: the three passes below read only these, and
     // reading them from the 112-byte records cost a cache miss per shape and pass (Tekken Tag: ~1 ms a frame of hw_emit's and
     // hw_group_shapes' time on those loads).
@@ -3978,9 +4050,13 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         depth_only = true;
     }
     const std::uint32_t fbmsk = b.fbmsk;
+    std::uint32_t fbmsk_res = 0u;
+    hw_fbmsk_channels(b.fpsm, fbmsk, &fbmsk_res);
+    std::uint32_t prev_res = 0u;
+    hw_fbmsk_channels(h.fpsm, h.fbmsk, &prev_res);
     if (h.valid && h.dirty && h.fbmsk != fbmsk) {
         hw_write_back(slot);
-        if (h.fbmsk != 0u || fbmsk != 0u) inside = false;
+        if (prev_res != 0u || fbmsk_res != 0u) inside = false;
     }
     std::uint32_t load = 0;
     static const bool stats = std::getenv("PS2_GS_HW_STATS") != nullptr;
@@ -4248,9 +4324,18 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         }
     }
     h.dirty = h.dirty || color_written;
+    if (color_written) {
+        std::uint8_t wp = psm_planes(b.fpsm);
+        if (b.fpsm == 0u || b.fpsm == 1u) {
+            wp = 0u;
+            if ((fbmsk & 0x00FFFFFFu) != 0x00FFFFFFu) wp |= 1u;
+            if (b.fpsm == 0u && (fbmsk & 0xFF000000u) != 0xFF000000u) wp |= 2u;
+        }
+        h.written_planes |= wp;
+    }
     h.zdirty = h.zdirty || b.zwrite;
     h.fbmsk = fbmsk;
-    if (fbmsk != 0u) {
+    if (fbmsk_res != 0u) {
         if (h.masked) {
             h.mx0 = std::min(h.mx0, x0);
             h.my0 = std::min(h.my0, y0);
@@ -4263,7 +4348,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
             h.my1 = y1;
         }
     }
-    h.masked = h.masked || fbmsk != 0u;
+    h.masked = h.masked || fbmsk_res != 0u;
 }
 
 void vram_trace_batch(const char *what);
@@ -7699,37 +7784,25 @@ void draw(const State &st, const Vertex *v, int count) {
     if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
     if (flags & 2u) {
         const std::uint8_t tplanes = psm_planes(setup[14]);
-        // texture memory this batch reads, with the planes (colour/depth bytes) it reads; ranges inside one already noted only add planes
-        const auto note_read = [&](const Range &rd) {
-            if (g_batch_reads.empty() || g_batch_reads.back().lo != rd.lo || g_batch_reads.back().hi != rd.hi) {
-                bool known = false;
-                for (std::size_t i = 0; i < g_batch_reads.size(); ++i) {
-                    if (g_batch_reads[i].lo <= rd.lo && rd.hi <= g_batch_reads[i].hi) {
-                        g_batch_read_planes[i] |= tplanes;
-                        known = true;
-                        break;
-                    }
-                }
-                if (!known) {
-                    g_batch_reads.push_back(rd);
-                    g_batch_read_planes.push_back(tplanes);
-                }
-            } else {
-                g_batch_read_planes.back() |= tplanes;
-            }
-        };
         if (cache.mip_top) {
             // each mip level on its own, so disjoint levels do not falsely span across the frame and depth buffers (upstream)
             if (new_setup)
-                for (std::uint32_t n = 0; n <= cache.mip_top; ++n) note_read(cache.mip_levels[n]);
+                for (std::uint32_t n = 0; n <= cache.mip_top; ++n) note_batch_read(cache.mip_levels[n], tplanes, nullptr);
         } else {
             Range rtex = tex;
+            PageMask pm;
             if (prim == 6u && fst) {
                 int rect[4];
-                if (texel_rect(setup, v, count, prim, fst, rect))
+                if (texel_rect(setup, v, count, prim, fst, rect)) {
                     rtex = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
+                    pm = page_mask_rect(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
+                } else {
+                    pm = page_mask_rect(setup[12], setup[13], setup[14], 0, 0, (1 << (setup[15] & 0xFFu)) - 1, (1 << (setup[15] >> 8)) - 1);
+                }
+            } else {
+                pm = page_mask_rect(setup[12], setup[13], setup[14], 0, 0, (1 << (setup[15] & 0xFFu)) - 1, (1 << (setup[15] >> 8)) - 1);
             }
-            note_read(rtex);
+            note_batch_read(rtex, tplanes, &pm);
         }
     }
     // Upscaled, a bilinear texture the GS drew itself (a copy of the picture for an effect) holds SCALE x SCALE samples per texel: the
@@ -7929,21 +8002,11 @@ void draw_tris(const State &st, const Vertex *tris, int tri_count, const std::ui
                 const std::uint8_t tplanes = psm_planes(setup[14]);
                 for (std::uint32_t n = 0; n <= cache.mip_top; ++n) {
                     const Range &rd = cache.mip_top ? cache.mip_levels[n] : tex;
-                    if (g_batch_reads.empty() || g_batch_reads.back().lo != rd.lo || g_batch_reads.back().hi != rd.hi) {
-                        bool known = false;
-                        for (std::size_t j = 0; j < g_batch_reads.size(); ++j) {
-                            if (g_batch_reads[j].lo <= rd.lo && rd.hi <= g_batch_reads[j].hi) {
-                                g_batch_read_planes[j] |= tplanes;
-                                known = true;
-                                break;
-                            }
-                        }
-                        if (!known) {
-                            g_batch_reads.push_back(rd);
-                            g_batch_read_planes.push_back(tplanes);
-                        }
+                    if (cache.mip_top) {
+                        note_batch_read(rd, tplanes, nullptr);
                     } else {
-                        g_batch_read_planes.back() |= tplanes;
+                        const PageMask pm = page_mask_rect(setup[12], setup[13], setup[14], 0, 0, (1 << (setup[15] & 0xFFu)) - 1, (1 << (setup[15] >> 8)) - 1);
+                        note_batch_read(rd, tplanes, &pm);
                     }
                 }
             }

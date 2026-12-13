@@ -188,6 +188,18 @@ fn hw_load_color(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let psm = prm(2u);
+    if (psm == 0x00u || psm == 0x01u) {
+        let a = page_addr(prm(0u), prm(1u), xy.x, xy.y, 64u, 32u) + tables[T_OFF32 + (xy.y & 31u) * 64u + (xy.x & 63u)];
+        let raw = atomicLoad(&vram[(a & 0x3FFFFFu) >> 2u]);
+        textureStore(color_out, vec2<i32>(xy), unpack(select(raw, raw | 0x80000000u, psm == 0x01u)));
+        return;
+    }
+    if (psm == 0x02u) {
+        let a = page_addr(prm(0u), prm(1u), xy.x, xy.y, 64u, 64u) + tables[T_OFF16 + (xy.y & 63u) * 64u + (xy.x & 63u)];
+        let raw = (atomicLoad(&vram[(a & 0x3FFFFFu) >> 2u]) >> ((a & 2u) * 8u)) & 0xFFFFu;
+        textureStore(color_out, vec2<i32>(xy), unpack(frame_rgba(0x02u, raw)));
+        return;
+    }
     let raw = read_pixel(psm, prm(0u), prm(1u), xy.x, xy.y);
     textureStore(color_out, vec2<i32>(xy), unpack(frame_rgba(psm, raw)));
 }
@@ -264,10 +276,22 @@ fn hw_writeback(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let c = pack(textureLoad(color_in, vec2<i32>(xy), 0));
-    var keep = prm(8u);
-    if (psm == 0x01u) {
-        keep = keep | 0xFF000000u;  // a 24-bit frame keeps bits 24 to 31 of the word
+    if (psm == 0x00u || psm == 0x01u) {
+        let keep = select(prm(8u), prm(8u) | 0xFF000000u, psm == 0x01u);
+        let m = ~keep;
+        if (m == 0u) {
+            return;
+        }
+        let a = page_addr(prm(0u), prm(1u), xy.x, xy.y, 64u, 32u) + tables[T_OFF32 + (xy.y & 31u) * 64u + (xy.x & 63u)];
+        let word = (a & 0x3FFFFFu) >> 2u;
+        var w = c;
+        if (m != 0xFFFFFFFFu) {
+            w = (atomicLoad(&vram[word]) & ~m) | (c & m);
+        }
+        atomicStore(&vram[word], w);
+        return;
     }
+    var keep = prm(8u);
     write_owned(psm, prm(0u), prm(1u), xy.x, xy.y, rgba_frame(psm, c), keep);
 }
 

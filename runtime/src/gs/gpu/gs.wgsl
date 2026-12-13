@@ -347,14 +347,80 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
     x = (data[r + 3u] + p % rrw) & 0x7FFu;
     y = (data[r + 4u] + p / rrw) & 0x7FFu;
     }
+    let psm = data[r + 2u];
+    let sax = data[r + 3u];
+    let say = data[r + 4u];
+    let rw = data[r + 5u];
+    let done = data[r + 6u];
+    let pixels = data[r + 7u];
+    let src_off = data[r + 8u];
+    let src_bit = data[r + 9u];
+    let from_cache = (data[r + 10u] & 0x80000000u) != 0u;
+    if (SCALE == 1u && psm == 0x14u && (sax & 31u) == 0u && (say & 3u) == 0u && (rw & 31u) == 0u &&
+        (done % (4u * rw)) == 0u && (pixels % (4u * rw)) == 0u && sax + rw <= 2048u && say + (done + pixels) / rw <= 2048u) {
+        if ((x & 0x18u) != 0u || (y & 2u) != 0u) {
+            return;
+        }
+        let dx = x - sax;
+        let dy = y - say;
+        let k0 = dy * rw + dx - done;
+        let k1 = (dy + 2u) * rw + (dx ^ 4u) - done;
+        var packed = 0u;
+        if (from_cache) {
+            packed = cache_bits_at(src_off, src_bit + k0 * 4u, 4u) |
+                     (cache_bits_at(src_off, src_bit + k1 * 4u, 4u) << 4u) |
+                     (cache_bits_at(src_off, src_bit + (k0 + 8u) * 4u, 4u) << 8u) |
+                     (cache_bits_at(src_off, src_bit + (k1 + 8u) * 4u, 4u) << 12u) |
+                     (cache_bits_at(src_off, src_bit + (k0 + 16u) * 4u, 4u) << 16u) |
+                     (cache_bits_at(src_off, src_bit + (k1 + 16u) * 4u, 4u) << 20u) |
+                     (cache_bits_at(src_off, src_bit + (k0 + 24u) * 4u, 4u) << 24u) |
+                     (cache_bits_at(src_off, src_bit + (k1 + 24u) * 4u, 4u) << 28u);
+        } else {
+            packed = bits_at(src_off, src_bit + k0 * 4u, 4u) |
+                     (bits_at(src_off, src_bit + k1 * 4u, 4u) << 4u) |
+                     (bits_at(src_off, src_bit + (k0 + 8u) * 4u, 4u) << 8u) |
+                     (bits_at(src_off, src_bit + (k1 + 8u) * 4u, 4u) << 12u) |
+                     (bits_at(src_off, src_bit + (k0 + 16u) * 4u, 4u) << 16u) |
+                     (bits_at(src_off, src_bit + (k1 + 16u) * 4u, 4u) << 20u) |
+                     (bits_at(src_off, src_bit + (k0 + 24u) * 4u, 4u) << 24u) |
+                     (bits_at(src_off, src_bit + (k1 + 24u) * 4u, 4u) << 28u);
+        }
+        let l = locate(0x14u, data[r], data[r + 1u], x, y);
+        atomicStore(&vram[l.word], packed);
+        return;
+    }
+    if (SCALE == 1u && psm == 0x13u && (sax & 15u) == 0u && (say & 3u) == 0u && (rw & 15u) == 0u &&
+        (done % (4u * rw)) == 0u && (pixels % (4u * rw)) == 0u && sax + rw <= 2048u && say + (done + pixels) / rw <= 2048u) {
+        if ((x & 8u) != 0u || (y & 2u) != 0u) {
+            return;
+        }
+        let dx = x - sax;
+        let dy = y - say;
+        let k0 = dy * rw + dx - done;
+        let k1 = (dy + 2u) * rw + (dx ^ 4u) - done;
+        var packed = 0u;
+        if (from_cache) {
+            packed = cache_bits_at(src_off, src_bit + k0 * 8u, 8u) |
+                     (cache_bits_at(src_off, src_bit + k1 * 8u, 8u) << 8u) |
+                     (cache_bits_at(src_off, src_bit + (k0 + 8u) * 8u, 8u) << 16u) |
+                     (cache_bits_at(src_off, src_bit + (k1 + 8u) * 8u, 8u) << 24u);
+        } else {
+            packed = bits_at(src_off, src_bit + k0 * 8u, 8u) |
+                     (bits_at(src_off, src_bit + k1 * 8u, 8u) << 8u) |
+                     (bits_at(src_off, src_bit + (k0 + 8u) * 8u, 8u) << 16u) |
+                     (bits_at(src_off, src_bit + (k1 + 8u) * 8u, 8u) << 24u);
+        }
+        let l = locate(0x13u, data[r], data[r + 1u], x, y);
+        atomicStore(&vram[l.word], packed);
+        return;
+    }
     let bpp = data[r + 10u] & 0xFFu;
     var v = 0u;
-    if ((data[r + 10u] & 0x80000000u) != 0u) {
-        v = cache_bits_at(data[r + 8u], data[r + 9u] + k * bpp, bpp);
+    if (from_cache) {
+        v = cache_bits_at(src_off, src_bit + k * bpp, bpp);
     } else {
-        v = bits_at(data[r + 8u], data[r + 9u] + k * bpp, bpp);
+        v = bits_at(src_off, src_bit + k * bpp, bpp);
     }
-    let psm = data[r + 2u];
     // A depth buffer that is put back as it was read (Digital Devil Saga reads its depth and writes it back in every frame)
     // keeps its finer samples: a read gives the first sample of each pixel, and a write of that same value would otherwise
     // replace the finer depth of a scaled picture with one value per pixel, and the shapes drawn against it afterwards (lights
