@@ -52,6 +52,7 @@
 #include "ps2/os.hpp"
 #include "../gs.hpp"
 #include "hwcache.hpp"
+#include "hw_tc_rules.hpp"
 
 #include <webgpu/wgpu.h>
 
@@ -647,6 +648,11 @@ Look classify(const std::uint32_t *s, bool decodable) {
     const bool zte = flags & 512u;
     if (zte && s[6] != 0x31 && s[6] != 0x32 && s[6] != 0x3A) { l.why = "depth format"; return l; }  // 24 and 16 bits fit the card's float depth exactly; 32 bits do not
     if ((flags & 2u) && !decodable) { l.why = "texture window or size"; return l; }
+    if (flags & 2u) {
+        if (tc::is_msb_palette(s[14])) { l.why = "MSB-packed palette (8H/4HL/4HH)"; return l; }
+        const std::uint32_t mu = (modes >> 24) & 3u;
+        if (tc::is_ace_combat_minu_shuffle(mu, s[18] & 0x3FFu, s[14])) { l.why = "MINU=1015 channel shuffle"; return l; }
+    }
     l.mask = 0;
     if (fpsm <= 1) {
         for (int i = 0; i < 4; ++i) {

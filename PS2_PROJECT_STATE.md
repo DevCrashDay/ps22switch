@@ -567,6 +567,20 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - **M1.4 opt-in `$sp` stack elision & `.rodata` folding** (`elf.hpp`, `elf.cpp`, `memory.hpp`, `codegen.cpp`): `PS2_RECOMP_FAST_SP=1` emits `ld*_sp`/`st*_sp` for `$sp`; `PS2_RECOMP_FOLD_RODATA=1` folds `lui` + load from non-`PF_W` segments (single-block). Both default OFF. `tests/codegen_m14.py` PASS, `ps2crttest` PASS, `ps2fptest` PASS, PC autotests 4/4 PASS (`memory/ee/default`, `cpu/ee/lsu`, `cpu/ee/lsudelay`, `cpu/ee_fpu/arithmetic`) with both flags ON. Top Ghidra candidates `FUN_001189a8` (`DIntr`) and `FUN_00112678` (`SyncDCache`) confirmed non-CRT.
   - **Card restored**: `Tekken-5.nro` SHA-256 `f6addaea5206...`, `launch.txt` SHA-256 `2850647ee170...` (verified via `hash_file`).
 
+## Phase 3 — Milestone 1 (Hybrid Hardware-ROP GS & Surgical Compute Fallbacks, 2026-12-13)
+- **M1.1 Switch default-ON (`runtime/src/gs/gpu/gpu.cpp`)**: `PS2_GS_HW` now defaults to ON on `__SWITCH__` unless `PS2_GS_HW=0` (`[gpu] hardware rasterizer path on (Switch default)`).
+- **M1.2/M1.3 Clean-room texture-cache & reinterpretation rules (`runtime/src/gs/gpu/hw_tc_rules.hpp`, wired in `hwdraw.cpp`)**: sub-target offset matching (`texture_inside_rt`, Snowblind `0x140` 1280px 16-bit right-half), MSB-packed palette classification (`8H`/`4HL`/`4HH`), Ace Combat 04 `MINU=1015` RG-to-RGBA shuffle detection, Tri-Ace alpha-stencil detection, and `>1x` integer point-sampling alignment (`snap_point_uv`).
+- **M1.4 Zero-spill & Early-Z/ZCULL gates (`scripts/check_dksh_spills.py`, `tests/test_phase3_m1.py`, `tests/test_hw_tc_rules.cpp`)**:
+  - `check_dksh_spills.py`: all 32 embedded `.dksh` shaders decoded; **0** local-memory spill bytes across all `hw_*` shaders (`<= 35` GPRs on `hw_vs`/`hw_fs*`; `LocalPos=0`/`LocalNeg=0` on all compute shaders).
+  - Early-Z/ZCULL invariant: `@builtin(frag_depth)` in `hw.wgsl` and `hwdraw.wgsl` restricted strictly to `hw_load_depth` and `fs_load_z`.
+  - `ps2hwtctest` + `tests/test_phase3_m1.py` PASS.
+- **Switch hardware verification (`t5_p3m1.log`, `PS2_GS_HW` unset, `_start == 0`, 1785/921.6/1600 MHz, Tekken 5 Practice Dragon's Nest Raven/Raven)**:
+  - `[gpu] hardware rasterizer path on (Switch default)` logged.
+  - 57.0 fps med (17.54 ms med / 17.70 ms p99, rendering 521 ms/s) — matches `abba_p3.log` (57.0 fps / 17.56 ms med / 522 ms/s).
+  - FLIP (`p3_fight.png` vs `p3m1_fight.png`): mean **0.04144**, p95 **0.23916**, max **0.99735** (idle-pose jitter; screenshot identity verified).
+  - `[deko] mem: used 3185.1 MiB, heap 515.0 MiB (peak 515.0 MiB), ctrl_reclaimed 102420` (0 device-lost, 0 halts).
+- **Card restored**: `Tekken-5.nro` SHA-256 `f6addaea5206...`, `launch.txt` SHA-256 `2850647ee170...` (verified via `hash_file`).
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,

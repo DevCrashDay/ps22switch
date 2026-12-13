@@ -232,6 +232,9 @@ if(NOT EMSCRIPTEN)
     # EE FPU tiers: exact model vs fast host path agreement classes: ninja ps2fptest
     add_executable(ps2fptest EXCLUDE_FROM_ALL tests/fp_tiers.cpp)
     target_link_libraries(ps2fptest PRIVATE ps2runtime)
+    # Phase 3 M1.3: clean-room texture cache & reinterpretation rules: ninja ps2hwtctest
+    add_executable(ps2hwtctest EXCLUDE_FROM_ALL tests/test_hw_tc_rules.cpp)
+    target_include_directories(ps2hwtctest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/gs/gpu")
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
         target_link_libraries(ps2crttest PRIVATE synchronization)

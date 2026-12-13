@@ -7066,10 +7066,19 @@ static bool compile_pipelines() {
     if (has_mip) build_mip();  // the browser build has no threads
 #endif
     release_module();
+#ifdef __SWITCH__
+    if (const char *hw = std::getenv("PS2_GS_HW"); !hw || hw[0] != '0') {
+        g_hw = hw_init();
+        std::fprintf(stderr, "[gpu] hardware rasterizer path %s\n",
+                     g_hw ? (hw && hw[0] == '1' ? "on (PS2_GS_HW=1)" : "on (Switch default)")
+                          : "could not start: the compute path draws");
+    }
+#else
     if (const char *hw = std::getenv("PS2_GS_HW"); hw && hw[0] == '1') {
         g_hw = hw_init();
         std::fprintf(stderr, "[gpu] hardware rasterizer path %s\n", g_hw ? "on (PS2_GS_HW=1)" : "could not start: the compute path draws");
     }
+#endif
     return true;
 }
 
