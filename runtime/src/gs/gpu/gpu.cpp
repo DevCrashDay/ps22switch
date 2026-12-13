@@ -682,7 +682,7 @@ struct Batch {
     std::uint32_t setup_serial = 0;  // the cache serial of the setup that is the last one of `setups`; 0: none (see draw)
     std::uint64_t key = ~0ull;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
-    std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
+    std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, fbmsk = 0;
     bool zte = false, zwrite = false;
     int route = 0;  // 1 when the card path draws this batch, else the painter
     std::uint32_t texflushes = 0;
@@ -3417,6 +3417,7 @@ void reset_batch() {
     g_batch_reads.clear();
     g_batch_read_planes.clear();
     b.key = ~0ull;
+    b.fbmsk = 0;
     b.minx = b.miny = 1 << 30;
     b.maxx = b.maxy = -1;
 }
@@ -3748,6 +3749,32 @@ const std::uint32_t *hw_group_shapes(const std::uint32_t *heads, std::uint32_t *
     return order.data();
 }
 
+static inline std::uint32_t hw_fbmsk_channels(std::uint32_t fbmsk, std::uint32_t fpsm, std::uint32_t *residual) {
+    if (fbmsk == 0u) {
+        if (residual) *residual = 0u;
+        return 15u;
+    }
+    if (fbmsk == 0xFFFFFFFFu) {
+        if (residual) *residual = 0u;
+        return 0u;
+    }
+    const bool is16 = (fpsm == 0x02u || fpsm == 0x0Au || fpsm == 0x32u || fpsm == 0x3Au);
+    if (!is16) {
+        const std::uint32_t b0 = fbmsk & 0xFFu, b1 = (fbmsk >> 8) & 0xFFu, b2 = (fbmsk >> 16) & 0xFFu, b3 = (fbmsk >> 24) & 0xFFu;
+        if ((b0 == 0u || b0 == 0xFFu) && (b1 == 0u || b1 == 0xFFu) && (b2 == 0u || b2 == 0xFFu) && (b3 == 0u || b3 == 0xFFu)) {
+            std::uint32_t ch = 0u;
+            if (b0 == 0u) ch |= 1u;
+            if (b1 == 0u) ch |= 2u;
+            if (b2 == 0u) ch |= 4u;
+            if (b3 == 0u) ch |= 8u;
+            if (residual) *residual = 0u;
+            return ch;
+        }
+    }
+    if (residual) *residual = fbmsk;
+    return 15u;
+}
+
 unsigned long long g_runs_all = 0, g_runs_split = 0, g_runs_split_blend = 0, g_prims_split = 0, g_prims_all = 0;
 void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offset, std::uint32_t prims) {
     const int x0 = std::clamp(b.minx, 0, static_cast<int>(kHwSize) - 1), y0 = std::clamp(b.miny, 0, static_cast<int>(kHwSize) - 1);
@@ -3882,7 +3909,11 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         inside = false;
         depth_only = true;
     }
-    const std::uint32_t fbmsk = b.setups.size() > 4 ? b.setups[4] : 0u;
+    const std::uint32_t fbmsk = b.fbmsk;
+    if (h.valid && h.dirty && h.fbmsk != fbmsk) {
+        hw_write_back(slot);
+        if (h.fbmsk != 0u || fbmsk != 0u) inside = false;
+    }
     std::uint32_t load = 0;
     static const bool stats = std::getenv("PS2_GS_HW_STATS") != nullptr;
     if (stats && ++g_hw_why.batches % 4000 == 0)
@@ -4114,7 +4145,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         else if (can_discard) variant = 1u;
         else if (!(s[0] & 2u)) variant = 2u;
         else if (!(dec_generic & 1u) && g_arena.data()[setup_offset + static_cast<std::size_t>(rec[0]) * kSetupWords + 24] != 0xFFFFFFFFu) variant = 3u;
-        keys[i] = key | variant << 13;
+        const std::uint32_t ch = hw_fbmsk_channels(s[4], b.fpsm, nullptr);
+        keys[i] = key | (variant << 13) | (((~ch) & 15u) << 21);
         // bit 20: CT32 opaque variant (hw_fs_ct32): opaque textured, PSMCT32, no fog, no AEM (shade_ct32)
         static const bool ct32_var = os::env("PS2_HW_CT32") == "1";
         if (ct32_var && variant == 0u && (s[0] & 2u) && s[14] == 0u && !(s[0] & 4u) && !(s[0] & 32768u)) keys[i] |= 1u << 20;
@@ -4201,6 +4233,7 @@ void flush_batch() {
     Batch &b = g_batch;
     if (b.prims.empty()) {
         b.key = ~0ull;
+    b.fbmsk = 0;
         return;
     }
     const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
@@ -7324,8 +7357,8 @@ WGPURenderPipeline hw_pipeline(std::uint32_t key) {
     // the colour pass writes no depth, so its early depth test skips hidden pixels; it meets the depth its own pixels just wrote, so a
     // GREATER test becomes GEQUAL there. With blending a hidden pixel still shows through what is drawn over it, so the order stays the
     // GS's: the passing pixels with colour and depth, then the failing ones with what the failure keeps (hw_fs_fail).
-    std::uint32_t channels = 15u;
-    bool write_color = true, write_depth = test && depth >= 5;
+    std::uint32_t channels = (~((key >> 21) & 15u)) & 15u;
+    bool write_color = channels != 0u, write_depth = test && depth >= 5;
     std::uint32_t ztest = test ? (depth - 1) & 3u : 1u;
     const char *fs = g_dual_source ? kDualFs[variant] : (variant == 1u ? "hw_fs_single" : "hw_fs_single_opaque");
     if ((key >> 20) & 1u) fs = "hw_fs_ct32";  // CT32 opaque variant (no fog/AEM; see hw.wgsl shade_ct32)
@@ -7334,11 +7367,12 @@ WGPURenderPipeline hw_pipeline(std::uint32_t key) {
         const bool discards = (split == 1u) != (afail == 2u);
         fs = discards ? (dec ? "hw_fs_dec_pass" : "hw_fs_pass") : (dec ? "hw_fs_dec_opaque" : "hw_fs_opaque");
         if (split == 1u) {
-            write_color = afail == 3u;
-            channels = 8u;
+            channels &= 8u;
+            write_color = (afail == 3u) && (channels != 0u);
         } else {
-            if (afail == 3u) channels = 7u;
+            if (afail == 3u) channels &= 7u;
             if (write_depth && ztest == 3u) ztest = 2u;
+            write_color = channels != 0u;
             write_depth = false;
         }
     } else if (split == 3u) {
@@ -7346,8 +7380,8 @@ WGPURenderPipeline hw_pipeline(std::uint32_t key) {
     } else if (split) {
         fs = split == 1u ? (dec ? "hw_fs_dec_pass" : "hw_fs_pass") : (dec ? "hw_fs_dec_fail" : "hw_fs_fail");
         if (split == 2u) {
-            if (afail == 3u) channels = 7u;
-            write_color = afail != 2u;
+            if (afail == 3u) channels &= 7u;
+            write_color = (afail != 2u) && (channels != 0u);
             write_depth = write_depth && afail == 2u;
         }
     }
@@ -7493,7 +7527,9 @@ void draw(const State &st, const Vertex *v, int count) {
     Batch &b = g_batch;
     const bool zte = flags & 512u;
     const std::uint64_t key = cache.key;
-    if (b.key != ~0ull && b.key != key) {
+    std::uint32_t res_fbmsk = 0u;
+    if (g_hw) hw_fbmsk_channels(setup[4], setup[3], &res_fbmsk);
+    if (b.key != ~0ull && (b.key != key || (g_hw && b.fbmsk != res_fbmsk))) {
         g_why = kWhyKey;
         emit_all();
     }
@@ -7586,6 +7622,7 @@ void draw(const State &st, const Vertex *v, int count) {
         b.texflushes = g_texflushes;
         b.shape_count = 0;
         b.key = key;
+        b.fbmsk = g_hw ? res_fbmsk : 0u;
         b.fbp = setup[1];
         b.fbw = setup[2];
         b.fpsm = setup[3];
@@ -7800,7 +7837,9 @@ void draw_tris(const State &st, const Vertex *tris, int tri_count, const std::ui
 
         if (!batch_ready) {
             batch_ready = true;
-            if (b.key != ~0ull && b.key != cache.key) {
+            std::uint32_t res_fbmsk = 0u;
+            if (g_hw) hw_fbmsk_channels(setup[4], setup[3], &res_fbmsk);
+            if (b.key != ~0ull && (b.key != cache.key || (g_hw && b.fbmsk != res_fbmsk))) {
                 g_why = kWhyKey;
                 emit_all();
             }
@@ -7817,6 +7856,7 @@ void draw_tris(const State &st, const Vertex *tris, int tri_count, const std::ui
             if (first_was_fresh) {
                 b.texflushes = g_texflushes;
                 b.key = cache.key;
+                b.fbmsk = g_hw ? res_fbmsk : 0u;
                 b.fbp = setup[1];
                 b.fbw = setup[2];
                 b.fpsm = setup[3];
