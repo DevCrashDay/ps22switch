@@ -73,7 +73,7 @@ namespace ps2::gs::gpu {
 
 bool hw_init();
 WGPURenderPipeline hw_pipeline(std::uint32_t key);
-WGPURenderPipeline hw_render_pipeline(const char *vs, const char *fs, bool write_color, bool depth_write, WGPUCompareFunction compare, const WGPUBlendState *blend, std::uint32_t channels = 15u, bool d16 = false);
+WGPURenderPipeline hw_render_pipeline(const char *vs, const char *fs, bool write_color, bool depth_write, WGPUCompareFunction compare, const WGPUBlendState *blend, std::uint32_t channels = 15u, bool d16 = false, bool rt = false);
 
 namespace {
 
@@ -203,7 +203,7 @@ int g_hw_slots = 1;
 struct HwSurface {
     WGPUTexture color = nullptr, depth = nullptr;
     WGPUTextureView color_view = nullptr, depth_view = nullptr;
-    WGPUBindGroup group1 = nullptr, group2 = nullptr;  // the load program writes the colour image; the write-back programs read both
+    WGPUBindGroup group1 = nullptr, group2 = nullptr, rt_group = nullptr;  // the load program writes the colour image; the write-back and RT-sample programs read it
 } g_hw_surface[2 * kHwSlots];  // slot + kHwSlots: the same colour image with a 16-bit depth image (PS2_GS_HW_ZFMT=auto)
 // PS2_GS_HW_ZFMT=auto: 16-bit depth buffers (PSMZ16, PSMZ16S) draw into a Depth16Unorm image, which quantises depth the way a write-back
 // and reload through video memory does, so keeping the image across batches gives the same picture as reloading it.
@@ -224,10 +224,12 @@ bool hw_zfmt_auto() {
 inline std::uint32_t hw_zslot(int slot, std::uint32_t zpsm) {
     return static_cast<std::uint32_t>(slot) + ((hw_zfmt_auto() && ((zpsm & 0xFu) == 2u || (zpsm & 0xFu) == 0xAu)) ? static_cast<std::uint32_t>(kHwSlots) : 0u);
 }
-WGPUBindGroupLayout g_hw_layout0 = nullptr, g_hw_layout1 = nullptr, g_hw_layout2 = nullptr, g_hw_layout_none = nullptr, g_hw_layout_draw = nullptr;
-WGPUBindGroup g_hw_group0 = nullptr, g_hw_group_none = nullptr;
+WGPUBindGroupLayout g_hw_layout0 = nullptr, g_hw_layout1 = nullptr, g_hw_layout2 = nullptr, g_hw_layout_none = nullptr, g_hw_layout_draw = nullptr, g_hw_layout_rt = nullptr;
+WGPUBindGroup g_hw_group0 = nullptr, g_hw_group_none = nullptr, g_hw_rt_copy_group = nullptr;
 WGPUBindGroup g_hw_group_draw = nullptr;  // the render passes' buffers: video memory read-only (binding 5) instead of binding 0
-WGPUPipelineLayout g_hw_load_layout = nullptr, g_hw_back_layout = nullptr, g_hw_render_layout = nullptr;
+WGPUPipelineLayout g_hw_load_layout = nullptr, g_hw_back_layout = nullptr, g_hw_render_layout = nullptr, g_hw_render_rt_layout = nullptr;
+WGPUTexture g_hw_rt_copy = nullptr;
+WGPUTextureView g_hw_rt_copy_view = nullptr;
 WGPUComputePipeline g_hw_load = nullptr, g_hw_back = nullptr, g_hw_back_depth = nullptr, g_hw_load_pg = nullptr, g_hw_back_pg = nullptr;
 WGPURenderPipeline g_hw_load_depth[2] = {};  // by depth image format: [1] Depth16Unorm
 // draw pipelines by key: depth mode (bits 0-3: 0 no test, 1 + ZTST, + 4 when depth is written) and blend (bits 4-12: 0 off, 1 + ALPHA's
@@ -246,6 +248,9 @@ struct HwPass {
     int lx0, ly0, lx1, ly1;  // the box the depth image is loaded in
     std::vector<HwRun> runs;
     std::uint32_t slot = 0;
+    int rt_slot = -1;
+    bool rt_copy = false;
+    int rcx0 = 0, rcy0 = 0, rcx1 = -1, rcy1 = -1;
 };
 std::vector<HwPass> g_hw_passes;
 
@@ -3552,6 +3557,7 @@ struct HwWhy {
     std::uint64_t part_c, part_z, part_drop;  // PS2_GS_HW_PARTIAL: stale marks taken (colour, depth) and drops that stayed drops
     std::uint64_t leave_drop, evict_drop, overlap_drop;  // slot deaths: left-pair drop (masked/24-bit), LRU eviction, overlap at load
     std::uint64_t leave_masked, leave_fpsm;              // leave_drop split: by write mask, by sub-32-bit frame format
+    std::uint64_t rt_hits, rt_copies;                    // direct HwSurface RT sampling hits & self-feedback copies
 } g_hw_why{};
 
 // Video memory takes what was drawn into the images and not written back yet
@@ -3914,6 +3920,177 @@ void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1,
     }
 }
 
+int hw_find_rt_slot(const Batch &b, int &rx0_out, int &ry0_out, int &rx1_out, int &ry1_out) {
+    static const bool rt_on = os::env("PS2_GS_HW_RT") != "0";
+    if (!rt_on) return -1;
+    const std::size_t n_setups = b.setups.size() / kSetupWords;
+    if (!n_setups) return -1;
+    static const bool keep24 = std::getenv("PS2_GS_HW_KEEP24") != nullptr;
+    const int split_mode = hw_split_mode();
+    // Precompute UV bounding box if all prims are triangles or sprites (for tightening large tw/th like 1024)
+    bool all_sprites = !b.prims.empty();
+    float suv_x0 = 1e9f, suv_y0 = 1e9f, suv_x1 = -1e9f, suv_y1 = -1e9f;
+    if (all_sprites) {
+        const std::size_t n_prims = b.prims.size() / kPrimWords;
+        for (std::size_t i = 0; i < n_prims; ++i) {
+            const std::uint32_t *p = b.prims.data() + i * kPrimWords;
+            const std::uint32_t *s = b.setups.data() + static_cast<std::size_t>(p[0]) * kSetupWords;
+            const bool fst = (s[0] & 16u) != 0u;
+            const float sw = static_cast<float>(1u << (s[15] & 0xFFu));
+            const float sh = static_cast<float>(1u << (s[15] >> 8));
+            if (p[1] == 1u) {
+                float u0, v0, u1, v1;
+                if (fst) {
+                    u0 = *reinterpret_cast<const float *>(&p[15]) / 16.0f;
+                    v0 = *reinterpret_cast<const float *>(&p[16]) / 16.0f;
+                    u1 = *reinterpret_cast<const float *>(&p[18]) / 16.0f;
+                    v1 = *reinterpret_cast<const float *>(&p[19]) / 16.0f;
+                } else {
+                    const float q = *reinterpret_cast<const float *>(&p[20]);
+                    const float invq = (q == 0.0f) ? 1.0f : (1.0f / q);
+                    u0 = *reinterpret_cast<const float *>(&p[15]) * invq * sw;
+                    v0 = *reinterpret_cast<const float *>(&p[16]) * invq * sh;
+                    u1 = *reinterpret_cast<const float *>(&p[18]) * invq * sw;
+                    v1 = *reinterpret_cast<const float *>(&p[19]) * invq * sh;
+                }
+                suv_x0 = std::min(suv_x0, std::min(u0, u1));
+                suv_y0 = std::min(suv_y0, std::min(v0, v1));
+                suv_x1 = std::max(suv_x1, std::max(u0, u1));
+                suv_y1 = std::max(suv_y1, std::max(v0, v1));
+            } else if (p[1] == 0u) {
+                for (int n = 0; n < 3; ++n) {
+                    const float su = *reinterpret_cast<const float *>(&p[15 + n * 3]);
+                    const float sv = *reinterpret_cast<const float *>(&p[16 + n * 3]);
+                    float u, v;
+                    if (fst) {
+                        u = su / 16.0f;
+                        v = sv / 16.0f;
+                    } else {
+                        const float q = *reinterpret_cast<const float *>(&p[17 + n * 3]);
+                        const float invq = (q == 0.0f) ? 1.0f : (1.0f / q);
+                        u = su * invq * sw;
+                        v = sv * invq * sh;
+                    }
+                    suv_x0 = std::min(suv_x0, u);
+                    suv_y0 = std::min(suv_y0, v);
+                    suv_x1 = std::max(suv_x1, u);
+                    suv_y1 = std::max(suv_y1, v);
+                }
+            } else {
+                all_sprites = false;
+                break;
+            }
+        }
+    }
+    int found = -1;
+    for (std::size_t si = 0; si < n_setups; ++si) {
+        const std::uint32_t *s = b.setups.data() + si * kSetupWords;
+        if (!(s[0] & 2u)) return -1;
+        const std::uint32_t afail = (s[7] >> 4) & 3u;
+        const bool tested = (s[0] & 64u) && (s[7] & 7u) != 1u;
+        const bool zwritten = (s[0] & 512u) && !(s[0] & 32u);
+        const bool greater = (s[0] & 512u) && ((s[7] >> 8) & 3u) == 3u;
+        const bool split = g_dual_source && (split_mode == 2 || (split_mode == 1 && greater)) && tested &&
+                           ((afail == 1u && zwritten) || (afail == 2u && zwritten) || afail == 3u);
+        const bool can_discard = tested && (afail == 0u || afail == 2u);
+        if (split || can_discard) return -1;
+        const std::uint32_t tbp0 = s[12], tbw = s[13], tpsm = s[14];
+        const std::uint32_t tw = s[15] & 0xFFu, th = s[15] >> 8;
+        const std::uint32_t wm_u = (s[7] >> 24) & 3u, wm_v = (s[7] >> 26) & 3u;
+        const std::uint32_t minu = s[18] & 0xFFFFu, maxu = s[18] >> 16;
+        const std::uint32_t minv = s[19] & 0xFFFFu, maxv = s[19] >> 16;
+        const int size_u = 1 << tw, size_v = 1 << th;
+        int tx_min = 0, tx_max = size_u - 1, ty_min = 0, ty_max = size_v - 1;
+        if (wm_u == 2u) {
+            tx_min = static_cast<int>(minu);
+            tx_max = static_cast<int>(maxu);
+        } else if (wm_u == 3u) {
+            tx_min = static_cast<int>(maxu);
+            tx_max = static_cast<int>(minu | maxu);
+        } else if (all_sprites) {
+            const int pad = (s[0] & 16384u) ? 1 : 0;
+            const int ux0 = std::max(0, static_cast<int>(std::floor(suv_x0)) - pad);
+            const int ux1 = std::min(size_u - 1, static_cast<int>(std::floor(suv_x1 - 0.001f)) + pad);
+            if (ux0 <= ux1) {
+                tx_min = ux0;
+                tx_max = ux1;
+            }
+        }
+        if (wm_v == 2u) {
+            ty_min = static_cast<int>(minv);
+            ty_max = static_cast<int>(maxv);
+        } else if (wm_v == 3u) {
+            ty_min = static_cast<int>(maxv);
+            ty_max = static_cast<int>(minv | maxv);
+        } else if (all_sprites) {
+            const int pad = (s[0] & 16384u) ? 1 : 0;
+            const int vy0 = std::max(0, static_cast<int>(std::floor(suv_y0)) - pad);
+            const int vy1 = std::min(size_v - 1, static_cast<int>(std::floor(suv_y1 - 0.001f)) + pad);
+            if (vy0 <= vy1) {
+                ty_min = vy0;
+                ty_max = vy1;
+            }
+        }
+        if (tx_min > tx_max || ty_min > ty_max || tx_min < 0 || ty_min < 0) return -1;
+        int match = -1;
+        int mx0 = 0, my0 = 0, mx1 = -1, my1 = -1;
+        for (int i = 0; i < g_hw_slots; ++i) {
+            const HwImages &src = g_hw_slot[i];
+            if (!src.valid || src.stale || src.masked) continue;
+            if (!(src.fpsm == 0u || (src.fpsm == 1u && keep24))) continue;
+            const bool fmt_ok = ((tpsm == 0x00u || tpsm == 0x1Bu) && src.fpsm == 0u) ||
+                                (tpsm == 0x01u && (src.fpsm == 0u || src.fpsm == 1u));
+            if (!fmt_ok) continue;
+            if (tbp0 < src.fbp || ((tbp0 - src.fbp) % 32u) != 0u) continue;
+            const std::uint32_t delta_pages = (tbp0 - src.fbp) / 32u;
+            const std::uint32_t src_bw = std::max<std::uint32_t>(1u, src.fbw);
+            const std::uint32_t t_bw = std::max<std::uint32_t>(1u, tbw);
+            if (delta_pages == 0u && t_bw == src_bw) {
+                if (tx_min < src.rx0 || tx_max > src.rx1 || ty_min < src.ry0 || ty_max > src.ry1) continue;
+                mx0 = tx_min; my0 = ty_min; mx1 = tx_max; my1 = ty_max;
+            } else {
+                bool ok = true;
+                int bx0 = 2048, by0 = 2048, bx1 = -1, by1 = -1;
+                const int px0 = tx_min >> 6, px1 = tx_max >> 6, py0 = ty_min >> 5, py1 = ty_max >> 5;
+                for (int py = py0; py <= py1 && ok; ++py) {
+                    const int ly0 = (py == py0) ? (ty_min & 31) : 0;
+                    const int ly1 = (py == py1) ? (ty_max & 31) : 31;
+                    for (int px = px0; px <= px1; ++px) {
+                        const int lx0 = (px == px0) ? (tx_min & 63) : 0;
+                        const int lx1 = (px == px1) ? (tx_max & 63) : 63;
+                        const std::uint32_t p = delta_pages + static_cast<std::uint32_t>(px) + static_cast<std::uint32_t>(py) * t_bw;
+                        const int sx0 = static_cast<int>(p % src_bw) * 64 + lx0;
+                        const int sx1 = static_cast<int>(p % src_bw) * 64 + lx1;
+                        const int sy0 = static_cast<int>(p / src_bw) * 32 + ly0;
+                        const int sy1 = static_cast<int>(p / src_bw) * 32 + ly1;
+                        if (sx0 < src.rx0 || sx1 > src.rx1 || sy0 < src.ry0 || sy1 > src.ry1) {
+                            ok = false;
+                            break;
+                        }
+                        bx0 = std::min(bx0, sx0); by0 = std::min(by0, sy0);
+                        bx1 = std::max(bx1, sx1); by1 = std::max(by1, sy1);
+                    }
+                }
+                if (!ok || bx0 > bx1) continue;
+                mx0 = bx0; my0 = by0; mx1 = bx1; my1 = by1;
+            }
+            match = i;
+            break;
+        }
+        if (match < 0) return -1;
+        if (found < 0) {
+            found = match;
+            rx0_out = mx0; ry0_out = my0; rx1_out = mx1; ry1_out = my1;
+        } else if (found != match) {
+            return -1;
+        } else {
+            rx0_out = std::min(rx0_out, mx0); ry0_out = std::min(ry0_out, my0);
+            rx1_out = std::max(rx1_out, mx1); ry1_out = std::max(ry1_out, my1);
+        }
+    }
+    return found;
+}
+
 unsigned long long g_runs_all = 0, g_runs_split = 0, g_runs_split_blend = 0, g_prims_split = 0, g_prims_all = 0;
 void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offset, std::uint32_t prims) {
     const int x0 = std::clamp(b.minx, 0, static_cast<int>(kHwSize) - 1), y0 = std::clamp(b.miny, 0, static_cast<int>(kHwSize) - 1);
@@ -3926,9 +4103,17 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
     if (hw_log && frame_count() >= hw_log && frame_count() < hw_log + 3)
         for (std::size_t i = 0; i < b.setups.size() / kSetupWords && i < 6; ++i)
             std::fprintf(stderr, "[hwlog]   setup %zu: s0 %X s7 %X s4 %X\n", i, b.setups[i * kSetupWords], b.setups[i * kSetupWords + 7], b.setups[i * kSetupWords + 4]);
-    // textures of this batch drawn into the images: to video memory first, the fragment shader reads them there
-    for (std::size_t i = 0; i < g_batch_reads.size(); ++i)
-        hw_touch(g_batch_reads[i], false, g_batch_read_planes[i], nullptr, g_batch_read_has_pages[i] ? &g_batch_read_pages[i] : nullptr);
+    // Check if all setups sample directly from an active HwSurface (eliminating writeback + decode)
+    int rtx0 = 0, rty0 = 0, rtx1 = -1, rty1 = -1;
+    const int rt_slot = hw_find_rt_slot(b, rtx0, rty0, rtx1, rty1);
+    if (rt_slot >= 0) {
+        ++g_hw_why.rt_hits;
+        g_hw_slot[rt_slot].used = ++g_hw_tick;
+    } else {
+        // textures of this batch drawn into the images: to video memory first, the fragment shader reads them there
+        for (std::size_t i = 0; i < g_batch_reads.size(); ++i)
+            hw_touch(g_batch_reads[i], false, g_batch_read_planes[i], nullptr, g_batch_read_has_pages[i] ? &g_batch_read_pages[i] : nullptr);
+    }
     // The first four words of each shape record (setup, kind, box corners), side by side: the three passes below read only these, and
     // reading them from the 112-byte records cost a cache miss per shape and pass (Tekken Tag: ~1 ms a frame of hw_emit's and
     // hw_group_shapes' time on those loads).
@@ -3945,7 +4130,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         }
     }
     const std::uint32_t *heads = head_words.data();
-    hw_plan_decodes(b, heads, setup_offset, prims);
+    if (rt_slot < 0) hw_plan_decodes(b, heads, setup_offset, prims);
     // the pair that holds these buffers, or else an empty one, or else the one drawn into longest ago
     int slot = -1;
     for (int i = 0; i < g_hw_slots && slot < 0; ++i) {
@@ -3960,9 +4145,16 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
             if (bisect == 2 || (bisect == 3 && g_hw_slot[i].fbp != 0) || (bisect == 4 && g_hw_slot[i].fbp == 0)) g_hw_slot[i].valid = false;
         }
     if (!same) {
-        slot = 0;
-        for (int i = 1; i < g_hw_slots; ++i)
-            if (g_hw_slot[slot].valid && (!g_hw_slot[i].valid || g_hw_slot[i].used < g_hw_slot[slot].used)) slot = i;
+        slot = -1;
+        for (int i = 0; i < g_hw_slots; ++i) {
+            if (g_hw_slots > 1 && i == rt_slot) continue;
+            if (!g_hw_slot[i].valid) {
+                slot = i;
+                break;
+            }
+            if (slot < 0 || g_hw_slot[i].used < g_hw_slot[slot].used) slot = i;
+        }
+        if (slot < 0) slot = 0;
         if (g_hw_slot[slot].valid) ++g_hw_why.evict_drop;
         hw_write_back(slot);
         g_hw_slot[slot].valid = false;
@@ -4061,14 +4253,15 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
     std::uint32_t load = 0;
     static const bool stats = std::getenv("PS2_GS_HW_STATS") != nullptr;
     if (stats && ++g_hw_why.batches % 4000 == 0)
-        std::fprintf(stderr, "[gshw] batches %llu: loads for other buffers %llu, for a bigger box %llu, after a change of memory %llu; write-backs %llu (with depth %llu), %llu of them because memory was read or written; partial marks c%llu z%llu, drops %llu; slot deaths leave %llu (masked %llu, fpsm %llu) evict %llu overlap %llu\n",
+        std::fprintf(stderr, "[gshw] batches %llu: loads for other buffers %llu, for a bigger box %llu, after a change of memory %llu; write-backs %llu (with depth %llu), %llu of them because memory was read or written; partial marks c%llu z%llu, drops %llu; slot deaths leave %llu (masked %llu, fpsm %llu) evict %llu overlap %llu; rt hits %llu copies %llu\n",
                      static_cast<unsigned long long>(g_hw_why.batches), static_cast<unsigned long long>(g_hw_why.switched), static_cast<unsigned long long>(g_hw_why.grown),
                      static_cast<unsigned long long>(g_hw_why.first), static_cast<unsigned long long>(g_hw_why.back_colour), static_cast<unsigned long long>(g_hw_why.back_depth),
                      static_cast<unsigned long long>(g_hw_why.by_touch), static_cast<unsigned long long>(g_hw_why.part_c),
                      static_cast<unsigned long long>(g_hw_why.part_z), static_cast<unsigned long long>(g_hw_why.part_drop),
                      static_cast<unsigned long long>(g_hw_why.leave_drop), static_cast<unsigned long long>(g_hw_why.leave_masked),
                      static_cast<unsigned long long>(g_hw_why.leave_fpsm), static_cast<unsigned long long>(g_hw_why.evict_drop),
-                     static_cast<unsigned long long>(g_hw_why.overlap_drop));
+                     static_cast<unsigned long long>(g_hw_why.overlap_drop),
+                     static_cast<unsigned long long>(g_hw_why.rt_hits), static_cast<unsigned long long>(g_hw_why.rt_copies));
     if (stats && g_hw_why.batches % 4000 == 0) {
         std::fprintf(stderr, "[gshw] draws %llu (split %llu, of them blended %llu); shapes %llu, in split draws %llu\n", g_runs_all, g_runs_split, g_runs_split_blend, g_prims_all, g_prims_split);
         std::fprintf(stderr, "[gshw] decodes %llu (%llu texels), reused %llu, kept found %llu, read in place %llu\n", g_hw_dec_n, g_hw_dec_words, g_hw_dec_reused, g_hw_dec_kept_found, g_hw_dec_skipped);
@@ -4198,8 +4391,17 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         }
         h.zstale = false;
     }
-    // word 4: the 16-bit depth image's rounding made a truncation like the GS's (hw_vs)
-    HwPass pass{pass_load, push_params({prim_offset, setup_offset, kHwSize, kHwSize, hw_zslot(slot, b.zpsm) >= static_cast<std::uint32_t>(kHwSlots) ? 1u : 0u}), load_z, x0, y0, x1, y1, dlx0, dly0, dlx1, dly1, {}};
+    // word 4: the 16-bit depth image's rounding made a truncation like the GS's (hw_vs); words 6-7: RT source base & bw
+    HwPass pass{pass_load, push_params({prim_offset, setup_offset, kHwSize, kHwSize, hw_zslot(slot, b.zpsm) >= static_cast<std::uint32_t>(kHwSlots) ? 1u : 0u, 0u, rt_slot >= 0 ? g_hw_slot[rt_slot].fbp * 256u : 0u, rt_slot >= 0 ? std::max<std::uint32_t>(1u, g_hw_slot[rt_slot].fbw) : 0u}), load_z, x0, y0, x1, y1, dlx0, dly0, dlx1, dly1, {}};
+    pass.rt_slot = rt_slot;
+    pass.rt_copy = (rt_slot >= 0 && rt_slot == slot);
+    if (pass.rt_copy) {
+        ++g_hw_why.rt_copies;
+        pass.rcx0 = rtx0;
+        pass.rcy0 = rty0;
+        pass.rcx1 = rtx1;
+        pass.rcy1 = rty1;
+    }
     g_hw_shape_params.push_back(pass.draw_param);  // prim_offset counts in g_shapes (flush_batch): place_shapes adds the arena's size
     // Each shape's pipeline key and blend constant: a change of either between neighbours starts a new draw.
     static thread_local std::vector<std::uint32_t> keys, fixes;
@@ -4259,7 +4461,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         else if (!(dec_generic & 1u) && g_arena.data()[setup_offset + static_cast<std::size_t>(rec[0]) * kSetupWords + 24] != 0xFFFFFFFFu) variant = 3u;
         const std::uint32_t ch = hw_fbmsk_channels(s[4], b.fpsm, nullptr);
         if (ch != 0u) color_written = true;
-        keys[i] = key | (variant << 13) | (((~ch) & 15u) << 21);
+        keys[i] = key | (variant << 13) | (((~ch) & 15u) << 21) | (rt_slot >= 0 ? (1u << 25) : 0u);
         // bit 20: CT32 opaque variant (hw_fs_ct32): opaque textured, PSMCT32, no fog, no AEM (shade_ct32)
         static const bool ct32_var = os::env("PS2_HW_CT32") == "1";
         if (ct32_var && variant == 0u && (s[0] & 2u) && s[14] == 0u && !(s[0] & 4u) && !(s[0] & 32768u)) keys[i] |= 1u << 20;
@@ -5460,7 +5662,10 @@ void hw_merge_passes() {
             held.push_back(c);
             continue;
         }
-        if (last >= 0 && c.hw == 3 && !g_hw_passes[c.param].load_depth && g_hw_passes[c.param].slot == g_hw_passes[out[static_cast<std::size_t>(last)].param].slot) {
+        if (last >= 0 && c.hw == 3 && !g_hw_passes[c.param].load_depth &&
+            g_hw_passes[c.param].slot == g_hw_passes[out[static_cast<std::size_t>(last)].param].slot &&
+            !g_hw_passes[c.param].rt_copy && !g_hw_passes[out[static_cast<std::size_t>(last)].param].rt_copy &&
+            g_hw_passes[c.param].rt_slot == g_hw_passes[out[static_cast<std::size_t>(last)].param].rt_slot) {
             out.insert(out.begin() + last, held.begin(), held.end());
             last += static_cast<std::ptrdiff_t>(held.size());
             held.clear();
@@ -5719,6 +5924,16 @@ void submit(WGPUTextureView present_view = nullptr) {
             wgpuComputePassEncoderEnd(pass);
             wgpuComputePassEncoderRelease(pass);
             const HwPass &hp = g_hw_passes[c.param];
+            if (hp.rt_slot >= 0 && hp.rt_copy && hp.rcx1 >= hp.rcx0 && hp.rcy1 >= hp.rcy0) {
+                WGPUTexelCopyTextureInfo src_info = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                src_info.texture = g_hw_surface[hp.rt_slot].color;
+                src_info.origin = {static_cast<std::uint32_t>(hp.rcx0), static_cast<std::uint32_t>(hp.rcy0), 0};
+                WGPUTexelCopyTextureInfo dst_info = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+                dst_info.texture = g_hw_rt_copy;
+                dst_info.origin = {static_cast<std::uint32_t>(hp.rcx0), static_cast<std::uint32_t>(hp.rcy0), 0};
+                const WGPUExtent3D extent{static_cast<std::uint32_t>(hp.rcx1 - hp.rcx0 + 1), static_cast<std::uint32_t>(hp.rcy1 - hp.rcy0 + 1), 1};
+                wgpuCommandEncoderCopyTextureToTexture(enc, &src_info, &dst_info, &extent);
+            }
             WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             color.view = g_hw_surface[hp.slot].color_view;
             color.loadOp = WGPULoadOp_Load;
@@ -5763,6 +5978,10 @@ void submit(WGPUTextureView present_view = nullptr) {
                                                     static_cast<std::uint32_t>(hp.y1 - hp.y0 + 1));
             }
             std::uint32_t bound = ~0u;
+            if (hp.rt_slot >= 0) {
+                wgpuRenderPassEncoderSetBindGroup(rp, 1, g_hw_group_none, 0, nullptr);
+                wgpuRenderPassEncoderSetBindGroup(rp, 2, hp.rt_copy ? g_hw_rt_copy_group : g_hw_surface[hp.rt_slot].rt_group, 0, nullptr);
+            }
             int scissor[4] = {hp.x0, hp.y0, hp.x1, hp.y1};
             for (const HwRun &run : hp.runs) {
                 WGPURenderPipeline pipeline = hw_pipeline(run.key | (hp.slot >= static_cast<std::uint32_t>(kHwSlots) ? 1u << 15 : 0u));
@@ -7263,7 +7482,7 @@ bool hw_init() {
     if (const char *n = std::getenv("PS2_GS_HW_SLOTS")) g_hw_slots = std::clamp(std::atoi(n), 1, kHwSlots);
     for (int i = 0; i < g_hw_slots; ++i) {
         HwSurface &f = g_hw_surface[i];
-        f.color = texture(WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding);
+        f.color = texture(WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc);
         f.depth = texture(hw_depth_format(), WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding);
         if (!f.color || !f.depth) return false;
         f.color_view = wgpuTextureCreateView(f.color, nullptr);
@@ -7334,6 +7553,19 @@ bool hw_init() {
     ld.entries = nullptr;
     g_hw_layout_none = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
 
+    WGPUBindGroupLayoutEntry rt_entry = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    rt_entry.binding = 0;
+    rt_entry.visibility = WGPUShaderStage_Fragment;
+    rt_entry.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+    rt_entry.texture.viewDimension = WGPUTextureViewDimension_2D;
+    ld.entryCount = 1;
+    ld.entries = &rt_entry;
+    g_hw_layout_rt = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+
+    g_hw_rt_copy = texture(WGPUTextureFormat_RGBA8Unorm, WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst);
+    if (!g_hw_rt_copy) return false;
+    g_hw_rt_copy_view = wgpuTextureCreateView(g_hw_rt_copy, nullptr);
+
     WGPUBindGroupEntry ge = WGPU_BIND_GROUP_ENTRY_INIT;
     WGPUBindGroupDescriptor gd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     ge.binding = 0;
@@ -7355,7 +7587,16 @@ bool hw_init() {
         gd.entryCount = 2;
         gd.entries = ge2;
         f.group2 = wgpuDeviceCreateBindGroup(g_device, &gd);
+        gd.layout = g_hw_layout_rt;
+        gd.entryCount = 1;
+        gd.entries = &ge;
+        f.rt_group = wgpuDeviceCreateBindGroup(g_device, &gd);
     }
+    ge.textureView = g_hw_rt_copy_view;
+    gd.layout = g_hw_layout_rt;
+    gd.entryCount = 1;
+    gd.entries = &ge;
+    g_hw_rt_copy_group = wgpuDeviceCreateBindGroup(g_device, &gd);
     gd.layout = g_hw_layout_none;
     gd.entryCount = 0;
     gd.entries = nullptr;
@@ -7373,6 +7614,10 @@ bool hw_init() {
     pld.bindGroupLayoutCount = 1;
     pld.bindGroupLayouts = &g_hw_layout_draw;
     g_hw_render_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+    const WGPUBindGroupLayout render_rt_layouts[3] = {g_hw_layout_draw, g_hw_layout_none, g_hw_layout_rt};
+    pld.bindGroupLayoutCount = 3;
+    pld.bindGroupLayouts = render_rt_layouts;
+    g_hw_render_rt_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
 
     WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
     source.code = view(kHwRasterShader);
@@ -7409,7 +7654,7 @@ bool hw_init() {
     return hw_pipeline(0) != nullptr && hw_pipeline(1u << 13) != nullptr && hw_pipeline(2u << 13) != nullptr && hw_pipeline(3u << 13) != nullptr;
 }
 
-WGPURenderPipeline hw_render_pipeline(const char *vs, const char *fs, bool write_color, bool depth_write, WGPUCompareFunction compare, const WGPUBlendState *blend, std::uint32_t channels, bool d16) {
+WGPURenderPipeline hw_render_pipeline(const char *vs, const char *fs, bool write_color, bool depth_write, WGPUCompareFunction compare, const WGPUBlendState *blend, std::uint32_t channels, bool d16, bool rt) {
         WGPUDepthStencilState ds = WGPU_DEPTH_STENCIL_STATE_INIT;
         ds.format = hw_depth_format(d16);
         ds.depthWriteEnabled = depth_write ? WGPUOptionalBool_True : WGPUOptionalBool_False;
@@ -7424,7 +7669,7 @@ WGPURenderPipeline hw_render_pipeline(const char *vs, const char *fs, bool write
         fragment.targetCount = 1;
         fragment.targets = &target;
         WGPURenderPipelineDescriptor rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
-        rd.layout = g_hw_render_layout;
+        rd.layout = rt ? g_hw_render_rt_layout : g_hw_render_layout;
         rd.vertex.module = g_hw_module;
         rd.vertex.entryPoint = view(vs);
         rd.primitive.topology = WGPUPrimitiveTopology_TriangleList;
@@ -7518,7 +7763,11 @@ WGPURenderPipeline hw_pipeline(std::uint32_t key) {
             write_depth = write_depth && afail == 2u;
         }
     }
-    WGPURenderPipeline p = hw_render_pipeline("hw_vs", fs, write_color, write_depth, tests[ztest], blend ? &state : nullptr, channels, (key >> 15) & 1u);
+    const bool rt = ((key >> 25) & 1u) != 0u;
+    if (rt) {
+        fs = dual ? "hw_fs_rt_opaque" : "hw_fs_rt_single_opaque";
+    }
+    WGPURenderPipeline p = hw_render_pipeline("hw_vs", fs, write_color, write_depth, tests[ztest], blend ? &state : nullptr, channels, (key >> 15) & 1u, rt);
     if (!p) std::fprintf(stderr, "[gpu] hardware path: no pipeline for key %X\n", key);
     g_hw_draw[key] = p;
     return p;

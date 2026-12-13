@@ -1753,8 +1753,15 @@ WGPUBindGroupLayout wgpuComputePipelineGetBindGroupLayout(WGPUComputePipeline, s
     return nullptr;
 }
 
-void wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder, WGPUTexelCopyTextureInfo const *, WGPUTexelCopyTextureInfo const *, WGPUExtent3D const *) {
-    std::fprintf(stderr, "[deko] wgpuCommandEncoderCopyTextureToTexture is not supported here (the card path, PS2_GPU_HW)\n");
+void wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder e, WGPUTexelCopyTextureInfo const *src, WGPUTexelCopyTextureInfo const *dst,
+                                            WGPUExtent3D const *size) {
+    std::lock_guard<std::recursive_mutex> hold(g_lock);
+    if (!e || !src || !dst || !size || !src->texture || !dst->texture || !src->texture->image || !dst->texture->image) return;
+    if (!size->width || !size->height) return;
+    const DkImageRect sr{src->origin.x, src->origin.y, 0, size->width, size->height, 1};
+    const DkImageRect dr{dst->origin.x, dst->origin.y, 0, size->width, size->height, 1};
+    dkCmdBufCopyImage(e->commands, &src->texture->image->view, &sr, &dst->texture->image->view, &dr, 0);
+    dkCmdBufBarrier(e->commands, DkBarrier_Full, DkInvalidateFlags_Image);
 }
 
 void wgpuRenderPassEncoderSetVertexBuffer(WGPURenderPassEncoder, std::uint32_t, WGPUBuffer, std::uint64_t, std::uint64_t) {
