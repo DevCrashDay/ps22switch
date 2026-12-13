@@ -532,40 +532,42 @@ fn sample(t: Tex, uin: f32, vin: f32) -> vec4<i32> {
     return vec4<i32>(clamp(mix(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
 }
 
-fn fetch_rt(t: Tex, xi: i32, yi: i32) -> u32 {
+fn fetch_rt_f(t: Tex, xi: i32, yi: i32, simple: bool, delta_pages: u32, src_bw: u32) -> vec4<f32> {
     let x = u32(wrap_coord(xi, 1 << t.tw, mode(t, 24u, 2u), t.minu, t.maxu));
     let y = u32(wrap_coord(yi, 1 << t.th, mode(t, 26u, 2u), t.minv, t.maxv));
-    let src_base = prm(6u);
-    let src_bw = prm(7u);
-    let delta_pages = (t.tf.base - src_base) >> 13u;
     var sx = x;
     var sy = y;
-    if (delta_pages != 0u || t.tf.per_row != src_bw) {
+    if (!simple) {
         let p = delta_pages + (x >> 6u) + (y >> 5u) * t.tf.per_row;
         sx = (p % src_bw) * 64u + (x & 63u);
         sy = (p / src_bw) * 32u + (y & 31u);
     }
-    let c = pack(textureLoad(color_in, vec2<i32>(i32(sx), i32(sy)), 0));
+    let c = round(textureLoad(color_in, vec2<i32>(i32(sx), i32(sy)), 0) * 255.0);
     if (t.tpsm == 0x00u) {
         return c;
     } else if (t.tpsm == 0x01u) {
-        var a = t.ta0;
-        if (has(t, F_AEM) && (c & 0xFFFFFFu) == 0u) {
-            a = 0u;
+        var a = f32(t.ta0);
+        if (has(t, F_AEM) && c.x == 0.0 && c.y == 0.0 && c.z == 0.0) {
+            a = 0.0;
         }
-        return (c & 0xFFFFFFu) | (a << 24u);
+        return vec4<f32>(c.xyz, a);
     } else {
-        let e = clut[t.clut * CLUT_ENTRIES + (c >> 24u)];
+        let idx = u32(clamp(c.w, 0.0, 255.0));
+        let e = clut[t.clut * CLUT_ENTRIES + idx];
         if (t.cpsm == 0x00u || t.cpsm == 0x01u) {
-            return e;
+            return rgba(e);
         }
-        return expand16(e, t);
+        return rgba(expand16(e, t));
     }
 }
 
 fn sample_rt(t: Tex, uin: f32, vin: f32) -> vec4<i32> {
+    let src_base = prm(6u);
+    let src_bw = prm(7u);
+    let delta_pages = (t.tf.base - src_base) >> 13u;
+    let simple = delta_pages == 0u && t.tf.per_row == src_bw;
     if (!has(t, F_BILINEAR)) {
-        return vec4<i32>(rgba(fetch_rt(t, i32(floor(uin)), i32(floor(vin)))));
+        return vec4<i32>(fetch_rt_f(t, i32(floor(uin)), i32(floor(vin)), simple, delta_pages, src_bw));
     }
     let u = uin - 0.5;
     let v = vin - 0.5;
@@ -573,8 +575,8 @@ fn sample_rt(t: Tex, uin: f32, vin: f32) -> vec4<i32> {
     let y0 = i32(floor(v));
     let fx = u - f32(x0);
     let fy = v - f32(y0);
-    let top = mix(rgba(fetch_rt(t, x0, y0)), rgba(fetch_rt(t, x0 + 1, y0)), fx);
-    let bottom = mix(rgba(fetch_rt(t, x0, y0 + 1)), rgba(fetch_rt(t, x0 + 1, y0 + 1)), fx);
+    let top = mix(fetch_rt_f(t, x0, y0, simple, delta_pages, src_bw), fetch_rt_f(t, x0 + 1, y0, simple, delta_pages, src_bw), fx);
+    let bottom = mix(fetch_rt_f(t, x0, y0 + 1, simple, delta_pages, src_bw), fetch_rt_f(t, x0 + 1, y0 + 1, simple, delta_pages, src_bw), fx);
     return vec4<i32>(clamp(mix(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
 }
 
@@ -796,6 +798,51 @@ fn hw_fs_rt_opaque(in: DrawOut) -> BlendOut {
 @fragment
 fn hw_fs_rt_single_opaque(in: DrawOut) -> @location(0) vec4<f32> {
     return shade_rt_opaque(in).color;
+}
+
+// Specialized single-source PSMCT16 nearest-only opaque fragment shader (no fog, no AEM)
+@fragment
+fn hw_fs_ct16_nearest(in: DrawOut) -> @location(0) vec4<f32> {
+    let t = unpack_tex(in);
+    var c = vec4<i32>(in.color);
+    var u: f32;
+    var v: f32;
+    if (has(t, 16u)) {
+        u = in.stqf.x / 16.0;
+        v = in.stqf.y / 16.0;
+    } else {
+        var q = in.stqf.z;
+        if (q == 0.0) {
+            q = 1.0;
+        }
+        u = in.stqf.x / q * f32(1u << t.tw);
+        v = in.stqf.y / q * f32(1u << t.th);
+    }
+    let ux = u32(wrap_coord(i32(floor(u)), 1 << t.tw, mode(t, 24u, 2u), t.minu, t.maxu));
+    let vy = u32(wrap_coord(i32(floor(v)), 1 << t.th, mode(t, 26u, 2u), t.minv, t.maxv));
+    let l = addr(t.tf, ux, vy);
+    let raw = (vram_ro[l.word] >> l.shift) & 0xFFFFu;
+    let xr = i32((raw & 0x1Fu) << 3u);
+    let xg = i32(((raw >> 5u) & 0x1Fu) << 3u);
+    let xb = i32(((raw >> 10u) & 0x1Fu) << 3u);
+    let xa = i32(select(t.ta0, t.ta1, (raw & 0x8000u) != 0u));
+    let x = vec4<i32>(xr, xg, xb, xa);
+    let tcc = has(t, F_TCC);
+    let sw_3 = mode(t, 20u, 2u);
+    if (sw_3 == 0u) {
+        c = vec4<i32>(clamp((x.xyz * c.xyz) >> vec3<u32>(7u), vec3<i32>(0), vec3<i32>(255)), select(c.w, clamp((x.w * c.w) >> 7u, 0, 255), tcc));
+    } else if (sw_3 == 1u) {
+        c = vec4<i32>(x.xyz, select(c.w, x.w, tcc));
+    } else if (sw_3 == 2u) {
+        c = vec4<i32>(clamp(((x.xyz * c.xyz) >> vec3<u32>(7u)) + vec3<i32>(c.w), vec3<i32>(0), vec3<i32>(255)), select(c.w, clamp(x.w + c.w, 0, 255), tcc));
+    } else {
+        c = vec4<i32>(clamp(((x.xyz * c.xyz) >> vec3<u32>(7u)) + vec3<i32>(c.w), vec3<i32>(0), vec3<i32>(255)), select(c.w, x.w, tcc));
+    }
+    var a = u32(c.w) & 0xFFu;
+    if (has(t, F_FBA)) {
+        a = a | 0x80u;
+    }
+    return vec4<f32>(vec3<f32>(clamp(c.xyz, vec3<i32>(0), vec3<i32>(255))), f32(a)) / 255.0;
 }
 
 @fragment

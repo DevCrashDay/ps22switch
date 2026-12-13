@@ -4393,6 +4393,50 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         }
         h.zstale = false;
     }
+    if (load_z && prims > 0 && prims <= 128) {
+        static thread_local std::vector<std::pair<int, int>> zspans;
+        zspans.clear();
+        bool covers = true;
+        for (std::uint32_t i = 0; i < prims; ++i) {
+            const std::uint32_t *p = b.prims.data() + static_cast<std::size_t>(i) * kPrimWords;
+            if (p[1] != 1u) {
+                covers = false;
+                break;
+            }
+            const std::uint32_t *s = b.setups.data() + static_cast<std::size_t>(p[0]) * kSetupWords;
+            const bool z_always_write = (s[0] & 512u) && (((s[7] >> 8) & 3u) == 1u) && !(s[0] & 32u);
+            const bool no_discard = !(s[0] & 64u) || (s[7] & 7u) == 1u || ((s[7] >> 4) & 3u) == 1u || ((s[7] >> 4) & 3u) == 3u;
+            if (!z_always_write || !no_discard) {
+                covers = false;
+                break;
+            }
+            const float px0 = *reinterpret_cast<const float *>(&p[4]);
+            const float py0 = *reinterpret_cast<const float *>(&p[5]);
+            const float pw = *reinterpret_cast<const float *>(&p[6]);
+            const float ph = *reinterpret_cast<const float *>(&p[7]);
+            const int scax0 = static_cast<int>(s[10] & 0xFFFFu), scax1 = static_cast<int>(s[10] >> 16);
+            const int scay0 = static_cast<int>(s[11] & 0xFFFFu), scay1 = static_cast<int>(s[11] >> 16);
+            const int sx0 = std::max(0, std::max(scax0, static_cast<int>(std::ceil(std::min(px0, px0 + pw)))));
+            const int sx1 = std::min(2047, std::min(scax1, static_cast<int>(std::ceil(std::max(px0, px0 + pw))) - 1));
+            const int sy0 = std::max(0, std::max(scay0, static_cast<int>(std::ceil(std::min(py0, py0 + ph)))));
+            const int sy1 = std::min(2047, std::min(scay1, static_cast<int>(std::ceil(std::max(py0, py0 + ph))) - 1));
+            if (sx0 > sx1 || sy0 > sy1) continue;
+            if (sy0 > dly0 || sy1 < dly1) {
+                covers = false;
+                break;
+            }
+            zspans.push_back({sx0, sx1});
+        }
+        if (covers && !zspans.empty()) {
+            std::sort(zspans.begin(), zspans.end());
+            int lo = zspans[0].first, hi = zspans[0].second;
+            for (std::size_t i = 1; i < zspans.size(); ++i) {
+                if (zspans[i].first <= hi + 1) hi = std::max(hi, zspans[i].second);
+                else break;
+            }
+            if (lo <= dlx0 && hi >= dlx1) load_z = false;
+        }
+    }
     // word 4: the 16-bit depth image's rounding made a truncation like the GS's (hw_vs); words 6-7: RT source base & bw
     HwPass pass{pass_load, push_params({prim_offset, setup_offset, kHwSize, kHwSize, hw_zslot(slot, b.zpsm) >= static_cast<std::uint32_t>(kHwSlots) ? 1u : 0u, 0u, rt_slot >= 0 ? g_hw_slot[rt_slot].fbp * 256u : 0u, rt_slot >= 0 ? std::max<std::uint32_t>(1u, g_hw_slot[rt_slot].fbw) : 0u}), load_z, x0, y0, x1, y1, dlx0, dly0, dlx1, dly1, {}};
     pass.rt_slot = rt_slot;
@@ -4467,6 +4511,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         // bit 20: CT32 opaque variant (hw_fs_ct32): opaque textured, PSMCT32, no fog, no AEM (shade_ct32)
         static const bool ct32_var = os::env("PS2_HW_CT32") == "1";
         if (ct32_var && variant == 0u && (s[0] & 2u) && s[14] == 0u && !(s[0] & 4u) && !(s[0] & 32768u)) keys[i] |= 1u << 20;
+        // bit 26: CT16 nearest single-source opaque variant (hw_fs_ct16_nearest)
+        if (rt_slot < 0 && variant == 0u && (s[0] & 2u) && s[14] == 2u && !(s[0] & 16384u) && !(s[0] & 4u) && !(s[0] & 32768u)) keys[i] |= 1u << 26;
         if (variant == 0u && (s[0] & 2u)) {  // opaque textured draws (hw_fs_opaque inputs): which shader features they use
             ++g_hw_why.op_shapes;
             g_hw_why.op_tcc += (s[0] & 8192u) != 0u;
@@ -7775,6 +7821,8 @@ WGPURenderPipeline hw_pipeline(std::uint32_t key) {
     const bool rt = ((key >> 25) & 1u) != 0u;
     if (rt) {
         fs = dual ? "hw_fs_rt_opaque" : "hw_fs_rt_single_opaque";
+    } else if (!dual && !split && ((key >> 26) & 1u)) {
+        fs = "hw_fs_ct16_nearest";
     }
     WGPURenderPipeline p = hw_render_pipeline("hw_vs", fs, write_color, write_depth, tests[ztest], blend ? &state : nullptr, channels, (key >> 15) & 1u, rt);
     if (!p) std::fprintf(stderr, "[gpu] hardware path: no pipeline for key %X\n", key);
