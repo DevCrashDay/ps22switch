@@ -8,6 +8,7 @@ namespace ps2::config {
 namespace {
 
 std::atomic<int> g_readback_override{-1};
+std::atomic<int> g_hle_override{-1};
 
 }  // namespace
 
@@ -39,6 +40,20 @@ const char *readback_mode_name(ReadbackMode mode) {
         case ReadbackMode::Disabled: return "disabled";
     }
     return "accurate";
+}
+
+bool hle_overrides_enabled() {
+    const int ov = g_hle_override.load(std::memory_order_relaxed);
+    if (ov >= 0) return ov == 1;
+    static const bool env_on = [] {
+        const char *v = std::getenv("PS2_HLE_OVERRIDES");
+        return !(v && v[0] == '0' && v[1] == '\0');
+    }();
+    return env_on;
+}
+
+void set_hle_overrides_enabled(bool enabled) {
+    g_hle_override.store(enabled ? 1 : 0, std::memory_order_relaxed);
 }
 
 }  // namespace ps2::config

@@ -19,4 +19,8 @@ void set_readback_mode(ReadbackMode mode);
 const char *readback_mode_name(ReadbackMode mode);
 ReadbackMode parse_readback_mode(const char *s);
 
+// Phase 4 M3.1: Live toggle for modular HLE overrides (PS2_HLE_OVERRIDES=1|0).
+bool hle_overrides_enabled();
+void set_hle_overrides_enabled(bool enabled);
+
 }  // namespace ps2::config

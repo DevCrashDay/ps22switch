@@ -653,6 +653,14 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - `runtime/src/gs/gpu/deko/wgpu_deko.cpp`: logs `[dk3d] backend=... offline_shaders=32 runtime_shader_compiles=0 early_z=true` at device open and `[dk3d] cold_boot_to_first_frame_ms=...` on first swapchain present.
   - `tests/test_phase4_m2.cpp` (`ps2p4m2test`): `phase4_m2: PASS (backend=software, dksh_manifest=32, hw_spills=0)`.
 
+### Phase 4 Milestone 3 — Clean-Room Middleware Discovery & Modular HLE Hook Registry
+- **Status**: COMPLETE (`ps2p4m3test` PASS, `match_middleware.py` PASS, `ci_verify_kernel.py` PASS).
+- **Artifacts**:
+  - `runtime/src/config.{hpp,cpp}`: added live `PS2_HLE_OVERRIDES=1|0` toggle (`hle_overrides_enabled()`, `set_hle_overrides_enabled()`).
+  - `runtime/include/game_overrides.hpp` & `runtime/src/hle/override_registry.cpp`: `PS2_REGISTER_GAME_OVERRIDE` + `OverrideRegistry` supporting `HookKind::EeFunction` (guest VA + verified code hash) and `HookKind::GsScenePass`, with zero overhead on non-hooked paths.
+  - `tools/match_middleware.py`: clean-room RenderWare 3.x / Kinetica / Snowblind / Tri-Ace scanner emitting `hle_hooks.txt` (zero copyrighted ELF bytes).
+  - `tests/test_phase4_m3.cpp` (`ps2p4m3test`): `phase4_m3: PASS (hooks=2, ee_hits=1, gs_hits=1, hash_mismatches=1)`.
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,

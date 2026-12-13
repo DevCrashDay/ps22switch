@@ -112,6 +112,7 @@ else()
         runtime/src/overlay_capture.cpp
         runtime/src/coverage_stream.cpp
         runtime/src/cov_verifier.cpp
+        runtime/src/hle/override_registry.cpp
         runtime/src/opt_kernels/neon_kernels.cpp
         runtime/src/config.cpp
         runtime/src/gs/gpu/dirty_pages.cpp
@@ -256,6 +257,9 @@ if(NOT EMSCRIPTEN)
     # Phase 4 M2: GPU backend abstraction + dksh_manifest gate: ninja ps2p4m2test
     add_executable(ps2p4m2test EXCLUDE_FROM_ALL tests/test_phase4_m2.cpp)
     target_include_directories(ps2p4m2test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/gs/gpu")
+    # Phase 4 M3: Clean-room HLE override registry test: ninja ps2p4m3test
+    add_executable(ps2p4m3test EXCLUDE_FROM_ALL tests/test_phase4_m3.cpp runtime/src/hle/override_registry.cpp runtime/src/config.cpp)
+    target_include_directories(ps2p4m3test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src")
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
         target_link_libraries(ps2crttest PRIVATE synchronization)
