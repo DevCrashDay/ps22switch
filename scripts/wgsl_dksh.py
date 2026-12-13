@@ -37,6 +37,8 @@ SHADERS = [ROOT / "runtime" / "src" / "gs" / "gpu" / "hw.wgsl", ROOT / "runtime"
            ROOT / "runtime" / "src" / "gs" / "gpu" / "blit.wgsl",
            DEKO_DIR / "stage_draw.wgsl"]
 OUT = DEKO_DIR / "dksh_table.cpp"
+MANIFEST_OUT = DEKO_DIR / "dksh_manifest.hpp"
+DEPTH_WRITE_ALLOWLIST = ("hw_load_depth", "fs_load_z")
 
 # entry point -> naga's extension (which picks the GLSL stage) and uam's name for the same stage
 STAGES = {"vert": ("vert", "vert"), "frag": ("frag", "frag"), "comp": ("comp", "comp")}
@@ -127,7 +129,10 @@ def compile_program(naga, uam, wgsl_path: Path, wgsl_text: str, entry: str, stag
                        capture_output=True, text=True)
     if r.returncode != 0 or not glsl.is_file():
         sys.exit(f"naga failed on {wgsl_path.name}:{entry}:\n{r.stdout}{r.stderr}")
-    glsl.write_text(single_exit(add_bindings(glsl.read_text(encoding="utf-8"), wgsl_text)), encoding="utf-8", newline="\n")
+    norm_glsl = single_exit(add_bindings(glsl.read_text(encoding="utf-8"), wgsl_text))
+    if stage == "frag" and entry not in DEPTH_WRITE_ALLOWLIST and "gl_FragDepth" in norm_glsl:
+        sys.exit(f"Early-Z/ZCULL violation: {wgsl_path.name}:{entry} writes gl_FragDepth")
+    glsl.write_text(norm_glsl, encoding="utf-8", newline="\n")
     r = subprocess.run([uam, str(glsl), "-s", uam_stage, "-o", str(dksh)], capture_output=True, text=True)
     if r.returncode != 0 or not dksh.is_file():
         sys.exit(f"uam failed on {wgsl_path.name}:{entry}:\n{r.stdout}{r.stderr}")
@@ -137,13 +142,33 @@ def compile_program(naga, uam, wgsl_path: Path, wgsl_text: str, entry: str, stag
     return [int.from_bytes(data[i:i + 4], "little") for i in range(0, len(data), 4)]
 
 
+def resolve_tool(name: str, env_key: str, fallbacks: tuple[str, ...]) -> str:
+    cand = os.environ.get(env_key, name)
+    found = shutil.which(cand)
+    if found:
+        return found
+    for fb in fallbacks:
+        if Path(fb).is_file():
+            return fb
+    return cand
+
+
+def decode_dksh_meta(words: list[int]) -> tuple[int, int, bool]:
+    p = words[4] // 4
+    ptype = words[p + 0]
+    gprs = words[p + 2]
+    per_warp_scratch = words[p + 5]
+    early_z = bool((words[p + 6] >> 8) & 1) if ptype == 1 else False
+    return gprs, per_warp_scratch, early_z
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--naga", default=os.environ.get("NAGA", "naga"), help="the naga program (naga-cli)")
     parser.add_argument("--uam", default=os.environ.get("UAM", "uam"), help="the uam program (deko3d's shader compiler)")
     args = parser.parse_args()
-    naga = shutil.which(args.naga) or args.naga
-    uam = shutil.which(args.uam) or args.uam
+    naga = shutil.which(args.naga) or resolve_tool("naga", "NAGA", (r"C:\Users\schim\.cargo\bin\naga.exe",))
+    uam = shutil.which(args.uam) or resolve_tool("uam", "UAM", (r"C:\devkitPro\tools\bin\uam.exe", "/opt/devkitpro/tools/bin/uam"))
 
     programs = []  # (name, stage, words)
     hashes = []
@@ -199,6 +224,44 @@ def main():
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text("\n".join(lines), encoding="utf-8", newline="\n")
     print(f"wrote {OUT.relative_to(ROOT)}")
+
+    mlines = [
+        "// Made by scripts/wgsl_dksh.py: deterministic .dksh shader manifest (Phase 4 M1).",
+        "#pragma once",
+        "",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "",
+        "namespace ps2::gs::gpu::deko {",
+        "",
+        "struct DkshManifestEntry {",
+        "    const char *name;",
+        "    const char *stage;",
+        "    std::uint32_t code_words;",
+        "    std::uint32_t gprs;",
+        "    std::uint32_t per_warp_scratch;",
+        "    bool early_z;",
+        "    const char *sha256;",
+        "};",
+        "",
+        "inline constexpr DkshManifestEntry kDkshManifest[] = {",
+    ]
+    for name, stage, words in programs:
+        gprs, scratch, early_z = decode_dksh_meta(words)
+        raw = b"".join(w.to_bytes(4, "little") for w in words)
+        sha = hashlib.sha256(raw).hexdigest()
+        mlines.append(
+            f'    {{"{name}", "{stage}", {len(words)}u, {gprs}u, {scratch}u, {"true" if early_z else "false"}, "{sha}"}},'
+        )
+    mlines += [
+        "};",
+        "inline constexpr std::size_t kDkshManifestCount = sizeof(kDkshManifest) / sizeof(kDkshManifest[0]);",
+        "",
+        "}  // namespace ps2::gs::gpu::deko",
+        "",
+    ]
+    MANIFEST_OUT.write_text("\n".join(mlines), encoding="utf-8", newline="\n")
+    print(f"wrote {MANIFEST_OUT.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

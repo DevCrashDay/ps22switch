@@ -379,7 +379,26 @@ if(NINTENDO_SWITCH)
 else()
     option(PS2_DEKO3D "Switch: build with deko3d (PS2_DEKO3D=1 runs the stage 0 bring-up test)" OFF)
 endif()
-option(PS2_DEKO3D_RENDER "Switch: draw through deko3d instead of Vulkan/NVK (being built: nothing is drawn yet)" OFF)
+option(PS2_DEKO3D_RENDER "Switch: draw through deko3d instead of Vulkan/NVK" OFF)
+set(PS2_SWITCH_GPU_BACKEND "" CACHE STRING "Switch GPU backend override: dk3d or nvk")
+if(NINTENDO_SWITCH AND PS2_SWITCH_GPU_BACKEND STREQUAL "nvk")
+    set(PS2_DEKO3D_RENDER OFF CACHE BOOL "" FORCE)
+elseif(NINTENDO_SWITCH AND PS2_SWITCH_GPU_BACKEND STREQUAL "dk3d")
+    set(PS2_DEKO3D_RENDER ON CACHE BOOL "" FORCE)
+endif()
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    add_custom_target(ps2_switch_dksh
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/scripts/wgsl_dksh.py"
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+        DEPENDS
+            "${CMAKE_SOURCE_DIR}/scripts/wgsl_dksh.py"
+            "${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hw.wgsl"
+            "${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/gs.wgsl"
+            "${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl"
+            "${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/deko/stage_draw.wgsl"
+        COMMENT "Offline naga -> GLSL -> uam Maxwell .dksh compilation")
+endif()
 if(PS2_VULKAN AND NOT EMSCRIPTEN)
     if(NINTENDO_SWITCH AND NOT EXISTS "${NVK_SDK}/lib/libvulkan.a")
         message(FATAL_ERROR "PS2_VULKAN on the Switch needs NVK_SDK (the mesa-switch-nvk-sdk download's portlibs/switch folder): "

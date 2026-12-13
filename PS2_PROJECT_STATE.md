@@ -638,6 +638,14 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - `Tekken-4/Tekken-4.nro` (`40,274,117` B): `61e2d8397d88f8238d30893cdd95937d4561b0fec6be2df56372f49ec235226a`.
   - `GodOfWar2/God-of-War-II.nro` (`49,637,573` B): `9e1b62efb9d621327626989d866c9036e891660be9e6a5f4e4de4337115171d6`.
 
+### Phase 4 Milestone 1 — Offline `naga` -> GLSL -> `uam` Maxwell `.dksh` Pipeline
+- **Status**: COMPLETE (all 32 `.dksh` shaders compiled offline via `naga` + `uam`, 0 `hw_*` local-memory spills, Early-Z/ZCULL invariant enforced).
+- **Artifacts**:
+  - `scripts/wgsl_dksh.py`: added Early-Z `gl_FragDepth` allowlist guard (`hw_load_depth`, `fs_load_z`), tool fallback resolution (`naga.exe` / `uam.exe`), and deterministic `runtime/src/gs/gpu/deko/dksh_manifest.hpp` generation alongside `dksh_table.cpp`.
+  - `tests/test_uam_compile.py`: offline `naga` -> GLSL -> `uam` compilation gate across all 32 `WANTED` shaders (`hw.wgsl`, `gs.wgsl`, `blit.wgsl`, `stage_draw.wgsl`) -> `PASS (32 .dksh shaders compiled, 0 hw_* spills, manifest synced)`.
+  - `CMakeLists.txt`: added `PS2_SWITCH_GPU_BACKEND` (`dk3d|nvk`) and `ps2_switch_dksh` custom target.
+  - `scripts/check_dksh_spills.py`: `OK: 32 dksh shaders decoded, 0 local-memory spill bytes across all hw_* shaders`.
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,
