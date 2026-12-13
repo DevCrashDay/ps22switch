@@ -222,6 +222,79 @@ inline void st128(std::uint32_t a, const Reg128 &v) {
 
 inline std::uint64_t mask_below(std::uint32_t bits) { return bits >= 64 ? ~0ull : (1ull << bits) - 1; }
 
+// $sp-relative fast path (Phase 2 M1.4, PS2_RECOMP_FAST_SP=1): skips mirror/scratchpad branches when
+// the stack pointer is in main 32 MiB RAM, falling back to ld*/st* for scratchpad stacks or watchpoints.
+inline std::uint8_t ld8_sp(std::uint32_t a) {
+    if (a < kRamSize) [[likely]] return PS2_RAM[a];
+    return ld8(a);
+}
+inline std::uint16_t ld16_sp(std::uint32_t a) {
+    if (a < kRamSize) [[likely]] return load<std::uint16_t>(PS2_RAM + a);
+    return ld16(a);
+}
+inline std::uint32_t ld32_sp(std::uint32_t a) {
+    if (a < kRamSize) [[likely]] return load<std::uint32_t>(PS2_RAM + a);
+    return ld32(a);
+}
+inline std::uint64_t ld64_sp(std::uint32_t a) {
+    if (a < kRamSize) [[likely]] return load<std::uint64_t>(PS2_RAM + a);
+    return ld64(a);
+}
+inline void ld128_sp(std::uint32_t a, Reg128 &out) {
+    if (a < kRamSize) [[likely]] { std::memcpy(&out, PS2_RAM + a, 16); return; }
+    ld128(a, out);
+}
+inline void st8_sp(std::uint32_t a, std::uint8_t v) {
+#ifdef PS2_LIVE_EE
+    watched<std::uint8_t>(a, v);
+    if (a < kRamSize) [[likely]] { PS2_RAM[a] = v; return; }
+    slow_st8(a, v);
+#else
+    if (a < g_store_ram_end) [[likely]] { PS2_RAM[a] = v; return; }
+    st8(a, v);
+#endif
+}
+inline void st16_sp(std::uint32_t a, std::uint16_t v) {
+#ifdef PS2_LIVE_EE
+    watched<std::uint16_t>(a, v);
+    if (a < kRamSize) [[likely]] { store(PS2_RAM + a, v); return; }
+    slow_st16(a, v);
+#else
+    if (a < g_store_ram_end) [[likely]] { store(PS2_RAM + a, v); return; }
+    st16(a, v);
+#endif
+}
+inline void st32_sp(std::uint32_t a, std::uint32_t v) {
+#ifdef PS2_LIVE_EE
+    watched<std::uint32_t>(a, v);
+    if (a < kRamSize) [[likely]] { store(PS2_RAM + a, v); return; }
+    slow_st32(a, v);
+#else
+    if (a < g_store_ram_end) [[likely]] { store(PS2_RAM + a, v); return; }
+    st32(a, v);
+#endif
+}
+inline void st64_sp(std::uint32_t a, std::uint64_t v) {
+#ifdef PS2_LIVE_EE
+    watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
+    if (a < kRamSize) [[likely]] { store(PS2_RAM + a, v); return; }
+    slow_st64(a, v);
+#else
+    if (a < g_store_ram_end) [[likely]] { store(PS2_RAM + a, v); return; }
+    st64(a, v);
+#endif
+}
+inline void st128_sp(std::uint32_t a, const Reg128 &v) {
+#ifdef PS2_LIVE_EE
+    watched<std::uint32_t>(a, v.w[0]);
+    if (a < kRamSize) [[likely]] { std::memcpy(PS2_RAM + a, &v, 16); return; }
+    slow_st128(a, v);
+#else
+    if (a < g_store_ram_end) [[likely]] { std::memcpy(PS2_RAM + a, &v, 16); return; }
+    st128(a, v);
+#endif
+}
+
 inline void lwl(Reg128 &rt, std::uint32_t a) {
     const std::uint32_t shift = (3u - (a & 3u)) * 8u;
     const std::uint32_t mem = ld32(a & ~3u);

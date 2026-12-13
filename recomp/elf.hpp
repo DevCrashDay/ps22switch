@@ -20,6 +20,7 @@ struct Segment {
     std::vector<std::uint8_t> bytes;
     bool executable{};
     std::uint32_t initialized_size{};
+    bool writable{true};
 };
 
 class Image {
@@ -35,6 +36,7 @@ public:
 
     std::optional<std::uint32_t> word(std::uint32_t address) const;
     bool executable(std::uint32_t address) const;
+    bool readonly_bytes(std::uint32_t address, void *out, std::size_t size) const;
     void add_symbol(std::uint32_t address, std::string name) { symbols_[address] = std::move(name); }
 
 private:

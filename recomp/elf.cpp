@@ -73,7 +73,7 @@ Image Image::load(std::span<const std::uint8_t> data) {
             }
             if (merged) continue;
         }
-        Segment segment{vaddr, std::vector<std::uint8_t>(memsz), (flags & 1u) != 0, filesz};
+        Segment segment{vaddr, std::vector<std::uint8_t>(memsz), (flags & 1u) != 0, filesz, (flags & 2u) != 0};
         std::memcpy(segment.bytes.data(), data.data() + offset, filesz);
         image.segments_.push_back(std::move(segment));
     }
@@ -126,6 +126,16 @@ bool Image::executable(std::uint32_t address) const {
     for (const auto &segment : segments_)
         if (segment.executable && address >= segment.address && address - segment.address < segment.initialized_size)
             return true;
+    return false;
+}
+
+bool Image::readonly_bytes(std::uint32_t address, void *out, std::size_t size) const {
+    for (const auto &segment : segments_) {
+        if (!segment.writable && address >= segment.address && address - segment.address + size <= segment.initialized_size) {
+            std::memcpy(out, segment.bytes.data() + (address - segment.address), size);
+            return true;
+        }
+    }
     return false;
 }
 

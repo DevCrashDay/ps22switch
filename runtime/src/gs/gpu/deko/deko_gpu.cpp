@@ -25,6 +25,37 @@ void log_device_error(void *, const char *context, DkResult result, const char *
 
 void retire(dk::UniqueMemBlock &&block) { g_dead_new.push_back(static_cast<dk::UniqueMemBlock &&>(block)); }
 
+std::uint64_t cmdbuf_clear(DkCmdBuf cmd) {
+    if (!cmd) return 0;
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        std::fprintf(stderr, "[deko] cmdbuf clear leak-guard active\n");
+    }
+    std::uint64_t extra = 0;
+#ifdef __SWITCH__
+    // deko3d 0.5.0 dk::detail::CmdBuf::clear() sets m_ctrlMemUsed->next = m_ctrlMemFree without
+    // walking to the tail of m_ctrlMemUsed (offset 32), leaking (N - 1) x 1 KiB chunks whenever a
+    // submission records >1 KiB of control commands. Pre-splice the full used chain onto free_slot.
+    auto *base = reinterpret_cast<std::uint8_t *>(cmd);
+    auto **used_slot = reinterpret_cast<void **>(base + 32);
+    auto **free_slot = reinterpret_cast<void **>(base + 40);
+    if (*used_slot) {
+        void **tail = reinterpret_cast<void **>(*used_slot);
+        while (*tail) {
+            tail = reinterpret_cast<void **>(*tail);
+            ++extra;
+        }
+        *tail = *free_slot;
+        *free_slot = *used_slot;
+        *used_slot = nullptr;
+        g_ctrl_chunks_reclaimed.fetch_add(extra, std::memory_order_relaxed);
+    }
+#endif
+    dkCmdBufClear(cmd);
+    return extra;
+}
+
 DkImageFormat image_format(Format format) {
     switch (format) {
         case Format::Rgba8Unorm: return DkImageFormat_RGBA8_Unorm;
@@ -121,7 +152,7 @@ std::shared_ptr<Image> Gpu::image(std::uint32_t width, std::uint32_t height, For
 
 DkCmdBuf Gpu::begin() {
     if (m_pending) wait();
-    m_commands.clear();
+    cmdbuf_clear(m_commands);
     if (m_cpu_wrote) {
         // What the CPU wrote is in memory but the GPU's L2 may still hold the lines from before: drop them before it reads.
         dkCmdBufBarrier(m_commands, DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader);
@@ -176,7 +207,7 @@ void Gpu::sync_for_cpu_read() {
     ++g_read_count;
     if (!m_queue || !m_commands) return;
     if (m_pending) wait();
-    m_commands.clear();
+    cmdbuf_clear(m_commands);
     // The GPU's writes have to be out of L2 before the CPU looks: the same barrier NetherSX2 uses before a readback.
     dkCmdBufBarrier(m_commands, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_L2Cache);
     dkCmdBufSignalFence(m_commands, &m_fence, true);

@@ -86,6 +86,8 @@ extern const char kHwSyncShader[];
 #include <unordered_map>
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#elif defined(__SWITCH__)
+#include <switch.h>
 #elif defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -220,7 +222,9 @@ double resident_mb() {
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &n) != KERN_SUCCESS) return 0.0;
     return static_cast<double>(info.resident_size) / (1024.0 * 1024.0);
 #elif defined(__SWITCH__)
-    return 0.0;  // no /proc and no sysconf in libnx
+    std::uint64_t used = 0;
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    return static_cast<double>(used) / (1024.0 * 1024.0);
 #else
     long pages = 0, resident = 0;
     if (std::FILE *f = std::fopen("/proc/self/statm", "r")) {
@@ -3873,6 +3877,7 @@ void load_pipeline_keys() {
     }
     for (const std::uint32_t k : keys) g_pipes_known.insert(k);
     unsigned made = 0;
+    const auto prewarm_t0 = std::chrono::steady_clock::now();
     for (const std::uint32_t k : keys) {
         Look l;
         l.ok = true;
@@ -3889,7 +3894,10 @@ void load_pipeline_keys() {
         drain_pipelines();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    if (made) std::fprintf(stderr, "[hw-live] %u card pipelines made ahead from %s\n", made, path.c_str());
+    if (made) {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - prewarm_t0).count();
+        std::fprintf(stderr, "[hw-live] %u card pipelines made ahead in %.1f ms from %s\n", made, ms, path.c_str());
+    }
 }
 
 }  // namespace live

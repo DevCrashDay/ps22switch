@@ -3,6 +3,7 @@
 #include "ps2/os.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstdlib>
 #include <filesystem>
@@ -364,6 +365,7 @@ private:
         for (std::uint32_t a = base_; a < end; a += 4) {
             cur_ = a;
             if (!p_.is_code(a)) {
+                lui_val_.fill(std::nullopt);
                 if (falls) exit_to(a);
                 falls = skip = false;
                 continue;
@@ -385,10 +387,12 @@ private:
                     out_ << "}\n";
                 }
                 open_function(a, end);
+                lui_val_.fill(std::nullopt);
                 open = true;
             }
             if (labelled) {
                 flush();
+                lui_val_.fill(std::nullopt);
                 out_ << label(a) << ":\n";
             }
             if (options_.probes.count(a)) line(std::format("probe(c, {});", pc(a)));
@@ -398,9 +402,11 @@ private:
                 std::size_t advance = 1;
                 if (const auto t = options_.toggles.find(a); t != options_.toggles.end()) {
                     toggled(i, t->second);
+                    lui_val_.fill(std::nullopt);
                 } else if (const auto p = options_.pnach.find(a); p != options_.pnach.end()) {
                     flags_dead_ = false;  // the patched version may set flags the dead-flag pass cannot see
                     pnach_gated(i, p->second);
+                    lui_val_.fill(std::nullopt);
                     advance = p->second.words.size();
                     pnach_skip_ = advance - 1;
                 } else {
@@ -412,15 +418,18 @@ private:
                 falls = true;
             } else if (i.op == Eret) {
                 flush();
+                lui_val_.fill(std::nullopt);
                 line("{ const std::uint32_t t = eret(c); c.pc = t; [[clang::musttail]] return dispatch(c, 0u, depth); }");
                 falls = false;
             } else if (fl == Flow::Stop) {
                 flush();
+                lui_val_.fill(std::nullopt);
                 line(std::format("stop(c, {}, \"{}\"); return;", pc(a), name(i.op)));
                 falls = false;
             } else {
                 const Insn ds = p_.is_code(a + 4) ? at(a + 4) : Insn{a + 4, 0, Invalid};
                 control(i, ds);
+                lui_val_.fill(std::nullopt);
                 falls = !complex_slot(ds) && fl != Flow::Jump && fl != Flow::JumpRegister;
                 skip = true;
                 if (falls && (labels_.count(a + 4) || !in_unit(a + 4))) {
@@ -1083,6 +1092,12 @@ private:
     void simple(const Insn &i) {
         const std::uint32_t rs = i.rs(), rt = i.rt(), rd = i.rd(), sa = i.sa();
         const std::uint32_t fsf = (i.word >> 21) & 3u, ftf = (i.word >> 23) & 3u;
+        const bool sp_fast = fast_sp_ && rs == 29;
+        const auto rodata_addr = [&](std::size_t size, void *out) -> bool {
+            if (!fold_rodata_ || relocatable_ || !lui_val_[rs]) return false;
+            const std::uint32_t addr = *lui_val_[rs] + static_cast<std::uint32_t>(i.simm());
+            return image_.readonly_bytes(addr, out, size);
+        };
         switch (i.op) {
         case Sll: if (i.word) set_w(rd, std::format("{} << {}", w(rt), sa)); break;
         case Srl: set_w(rd, std::format("{} >> {}", w(rt), sa)); break;
@@ -1177,23 +1192,64 @@ private:
         case Swl: line(std::format("swl({}, {});", reg(rt), address(i))); break;
         case Swr: line(std::format("swr({}, {});", reg(rt), address(i))); break;
         case Lq:
-            if (rt) line(std::format("ld128({} & ~15u, {});", address(i), reg(rt)));
-            else line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
+            if (rt) line(std::format("{}({} & ~15u, {});", sp_fast ? "ld128_sp" : "ld128", address(i), reg(rt)));
+            else line(std::format("{{ Reg128 scratch; {}({} & ~15u, scratch); }}", sp_fast ? "ld128_sp" : "ld128", address(i)));
             break;
-        case Sq: line(std::format("st128({} & ~15u, {});", address(i), reg(rt))); break;
-        case Lb: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>(ld8({}));", rt, address(i))); else line(std::format("(void)ld8({});", address(i))); break;
-        case Lbu: if (rt) line(std::format("c.r[{}].d[0] = ld8({});", rt, address(i))); else line(std::format("(void)ld8({});", address(i))); break;
-        case Lh: if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>(ld16({}));", rt, address(i))); else line(std::format("(void)ld16({});", address(i))); break;
-        case Lhu: if (rt) line(std::format("c.r[{}].d[0] = ld16({});", rt, address(i))); else line(std::format("(void)ld16({});", address(i))); break;
-        case Lw: if (rt) line(std::format("set32(c.r[{}], ld32({}));", rt, address(i))); else line(std::format("(void)ld32({});", address(i))); break;
-        case Lwu: if (rt) line(std::format("c.r[{}].d[0] = ld32({});", rt, address(i))); else line(std::format("(void)ld32({});", address(i))); break;
-        case Ld: if (rt) line(std::format("c.r[{}].d[0] = ld64({});", rt, address(i))); else line(std::format("(void)ld64({});", address(i))); break;
-        case Sb: line(std::format("st8({}, static_cast<std::uint8_t>({}));", address(i), w(rt))); break;
-        case Sh: line(std::format("st16({}, static_cast<std::uint16_t>({}));", address(i), w(rt))); break;
-        case Sw: line(std::format("st32({}, {});", address(i), w(rt))); break;
-        case Sd: line(std::format("st64({}, {});", address(i), d(rt))); break;
-        case Lwc1: line(std::format("{} = ld32({});", f(i.ft()), address(i))); break;
-        case Swc1: line(std::format("st32({}, {});", address(i), f(i.ft()))); break;
+        case Sq: line(std::format("{}({} & ~15u, {});", sp_fast ? "st128_sp" : "st128", address(i), reg(rt))); break;
+        case Lb: {
+            std::uint8_t v{};
+            if (rodata_addr(1, &v)) { if (rt) line(std::format("c.r[{}].sd[0] = {};", rt, static_cast<int>(static_cast<std::int8_t>(v)))); break; }
+            const char *fn = sp_fast ? "ld8_sp" : "ld8";
+            if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int8_t>({}({}));", rt, fn, address(i))); else line(std::format("(void){}({});", fn, address(i)));
+            break;
+        }
+        case Lbu: {
+            std::uint8_t v{};
+            if (rodata_addr(1, &v)) { if (rt) line(std::format("c.r[{}].d[0] = {}u;", rt, v)); break; }
+            const char *fn = sp_fast ? "ld8_sp" : "ld8";
+            if (rt) line(std::format("c.r[{}].d[0] = {}({});", rt, fn, address(i))); else line(std::format("(void){}({});", fn, address(i)));
+            break;
+        }
+        case Lh: {
+            std::uint16_t v{};
+            if (rodata_addr(2, &v)) { if (rt) line(std::format("c.r[{}].sd[0] = {};", rt, static_cast<int>(static_cast<std::int16_t>(v)))); break; }
+            const char *fn = sp_fast ? "ld16_sp" : "ld16";
+            if (rt) line(std::format("c.r[{}].sd[0] = static_cast<std::int16_t>({}({}));", rt, fn, address(i))); else line(std::format("(void){}({});", fn, address(i)));
+            break;
+        }
+        case Lhu: {
+            std::uint16_t v{};
+            if (rodata_addr(2, &v)) { if (rt) line(std::format("c.r[{}].d[0] = {}u;", rt, v)); break; }
+            const char *fn = sp_fast ? "ld16_sp" : "ld16";
+            if (rt) line(std::format("c.r[{}].d[0] = {}({});", rt, fn, address(i))); else line(std::format("(void){}({});", fn, address(i)));
+            break;
+        }
+        case Lw: {
+            std::uint32_t v{};
+            if (rodata_addr(4, &v)) { if (rt) line(std::format("set32(c.r[{}], {});", rt, hex(v))); break; }
+            const char *fn = sp_fast ? "ld32_sp" : "ld32";
+            if (rt) line(std::format("set32(c.r[{}], {}({}));", rt, fn, address(i))); else line(std::format("(void){}({});", fn, address(i)));
+            break;
+        }
+        case Lwu: {
+            std::uint32_t v{};
+            if (rodata_addr(4, &v)) { if (rt) line(std::format("c.r[{}].d[0] = {}ull;", rt, hex(v))); break; }
+            const char *fn = sp_fast ? "ld32_sp" : "ld32";
+            if (rt) line(std::format("c.r[{}].d[0] = {}({});", rt, fn, address(i))); else line(std::format("(void){}({});", fn, address(i)));
+            break;
+        }
+        case Ld: if (rt) line(std::format("c.r[{}].d[0] = {}({});", rt, sp_fast ? "ld64_sp" : "ld64", address(i))); else line(std::format("(void){}({});", sp_fast ? "ld64_sp" : "ld64", address(i))); break;
+        case Sb: line(std::format("{}({}, static_cast<std::uint8_t>({}));", sp_fast ? "st8_sp" : "st8", address(i), w(rt))); break;
+        case Sh: line(std::format("{}({}, static_cast<std::uint16_t>({}));", sp_fast ? "st16_sp" : "st16", address(i), w(rt))); break;
+        case Sw: line(std::format("{}({}, {});", sp_fast ? "st32_sp" : "st32", address(i), w(rt))); break;
+        case Sd: line(std::format("{}({}, {});", sp_fast ? "st64_sp" : "st64", address(i), d(rt))); break;
+        case Lwc1: {
+            std::uint32_t v{};
+            if (rodata_addr(4, &v)) { line(std::format("{} = {};", f(i.ft()), hex(v))); break; }
+            line(std::format("{} = {}({});", f(i.ft()), sp_fast ? "ld32_sp" : "ld32", address(i)));
+            break;
+        }
+        case Swc1: line(std::format("{}({}, {});", sp_fast ? "st32_sp" : "st32", address(i), f(i.ft()))); break;
         case Lqc2:
             if (i.ft()) line(std::format("ld128({} & ~15u, {});", address(i), vf(i.ft())));
             else line(std::format("{{ Reg128 scratch; ld128({} & ~15u, scratch); }}", address(i)));
@@ -1453,6 +1509,17 @@ private:
             line(std::format("stop(c, {}, \"{}\"); return;", pc(i.pc), name(i.op)));
             break;
         }
+        if (fold_rodata_) {
+            if (i.op == Lui) {
+                if (rt) {
+                    if (!field(i)) lui_val_[rt] = i.uimm() << 16;
+                    else lui_val_[rt].reset();
+                }
+            } else {
+                if (rt) lui_val_[rt].reset();
+                if (rd) lui_val_[rd].reset();
+            }
+        }
     }
 
     const Image &image_;
@@ -1475,6 +1542,9 @@ private:
     const bool direct_ = [] { const char *e = std::getenv("PS2_RECOMP_NO_DIRECT"); return !e || std::string_view(e) != "1"; }();
     const unsigned fn_starts_mode_ = [] { const char *e = std::getenv("PS2_RECOMP_FUNCTION_STARTS"); return e && std::string_view(e) == "1" ? 1u : e && std::string_view(e) == "2" ? 2u : 0u; }();
     const bool crt_ = [] { const char *e = std::getenv("PS2_RECOMP_CRT"); return e && std::string_view(e) == "1"; }();
+    const bool fast_sp_ = [] { const char *e = std::getenv("PS2_RECOMP_FAST_SP"); return e && std::string_view(e) == "1"; }();
+    const bool fold_rodata_ = [] { const char *e = std::getenv("PS2_RECOMP_FOLD_RODATA"); return e && std::string_view(e) == "1"; }();
+    std::array<std::optional<std::uint32_t>, 32> lui_val_{};
     // Phase 2 M2.5 Tier 1 (fast host float with settle clamping) for the listed functions only: pc is in a listed
     // function when the greatest listed start <= pc has not ended yet -- the end is its manifest end when known, else
     // the next listed start, else the next entry after it, else the program end. Conservative when ends are unknown.

@@ -8,6 +8,7 @@
 // it, and anything written by the GPU must be followed by invalidate() before the CPU reads it (both are the barriers NETHerSX2 uses:
 // DkBarrier_Full with DkInvalidateFlags_L2Cache).
 
+#include <atomic>
 #include <cstdint>
 #include <deko3d.hpp>
 #include <memory>
@@ -18,6 +19,10 @@ namespace ps2::gs::gpu::deko {
 // renderer keeps, RGBA8Unorm for the display.)
 // For the log: time the CPU spent waiting for the GPU, how often it waited, and how many readbacks were asked for.
 inline std::uint64_t g_wait_us = 0, g_wait_count = 0, g_read_count = 0;
+inline std::atomic<std::uint64_t> g_ctrl_chunks_reclaimed{0};
+
+// Clears a DkCmdBuf while reclaiming all chained control-memory chunks (works around deko3d 0.5.0 CmdBuf::clear tail leak).
+std::uint64_t cmdbuf_clear(DkCmdBuf cmd);
 
 enum class Format { Rgba8Unorm, Rgba8Uint, R32Float, Depth32Float, Depth16Unorm };
 

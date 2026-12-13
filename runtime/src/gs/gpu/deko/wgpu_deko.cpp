@@ -16,6 +16,7 @@
 // done yet — the next slice puts them on deko3d commands.
 
 #include <deko3d.hpp>
+#include <malloc.h>
 #include <pthread.h>
 #include <switch.h>
 
@@ -1190,7 +1191,7 @@ WGPUCommandEncoder wgpuDeviceCreateCommandEncoder(WGPUDevice d, WGPUCommandEncod
     }
     e->memory = slot->memory;
     e->commands = slot->commands;
-    e->commands.clear();
+    ps2::gs::gpu::deko::cmdbuf_clear(e->commands);
     // The image and sampler tables, and the invalidate that makes newly written descriptors visible to the shaders.
     constexpr std::uint32_t kImages = 1024, kSamplers = 256;
     stage("encoder: binding the descriptor tables at 0x%llx", static_cast<unsigned long long>(d->descriptors->gpu));
@@ -1572,6 +1573,19 @@ void wgpuQueueSubmit(WGPUQueue queue, std::size_t count, WGPUCommandBuffer const
         std::fprintf(stderr, "[deko] last 60: %.1f ms waiting for the GPU in %llu waits, %llu readbacks\n", g_wait_us / 1000.0,
                      static_cast<unsigned long long>(g_wait_count), static_cast<unsigned long long>(g_read_count));
         g_wait_us = g_wait_count = g_read_count = 0;
+#ifdef __SWITCH__
+        std::uint64_t used_bytes = 0;
+        svcGetInfo(&used_bytes, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+        const struct mallinfo mi = mallinfo();
+        const std::size_t heap_bytes = static_cast<std::size_t>(mi.uordblks);
+        static std::size_t peak_heap_bytes = 0;
+        if (heap_bytes > peak_heap_bytes) peak_heap_bytes = heap_bytes;
+        std::fprintf(stderr, "[deko] mem: used %.1f MiB, heap %.1f MiB (peak %.1f MiB), ctrl_reclaimed %llu\n",
+                     static_cast<double>(used_bytes) / (1024.0 * 1024.0),
+                     static_cast<double>(heap_bytes) / (1024.0 * 1024.0),
+                     static_cast<double>(peak_heap_bytes) / (1024.0 * 1024.0),
+                     static_cast<unsigned long long>(g_ctrl_chunks_reclaimed.load(std::memory_order_relaxed)));
+#endif
     }
 }
 
