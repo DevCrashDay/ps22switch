@@ -544,6 +544,23 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   Session-drift lesson: same-binary emu CPU varied 16.8→20.4→17.2 ms across hours of back-to-back
   gate runs (thermal/sys-clk) — adjacent A/B pairs only, minutes apart. Next: M2.1 VU recipes.
 
+- M3/M4 & Phase 2 Closeout (2026-12-13, HEAD `1002275`):
+  - **pnach-neutrality adjacent pair** (T5 Practice Dragon's Nest, Raven/Raven, MEDIUM, tile+fight screenshot-verified):
+    - `abba_n1.log` (pnach): fps med **58.1**, frame ms med **17.21** (p95 17.30, p99 17.33), emu CPU 17.27 ms/frame
+    - `abba_p3.log` (prod): fps med **57.0**, frame ms med **17.56** (p95 17.64, p99 17.64), emu CPU 17.49 ms/frame
+    - `abba_n2.log` (pnach): fps med **58.2**, frame ms med **17.18** (p95 17.33, p99 17.36), emu CPU 17.18 ms/frame
+    - Verdict: `.pnach` dual-path codegen is **neutral-or-better** (+1.2 fps / −0.38 ms/frame vs prod in `p3`/`n2`).
+  - **CRT verdict**: adjacent pairs neutral (prod 16.69/18.21/18.45 & 16.69/17.86/17.92 vs CRT 16.69/17.70/18.12 & 16.69/17.95/18.05; emu sound-wait 12.12–12.18 ms all) → kept opt-in OFF.
+  - **Cumulative build** (`build/switch-Tekken-5-p2-pgo`, `generated/Tekken-5` `gen-check` OK: 241 EE units + 6 VU files + `vu1_table.cpp`): PGO `GENERATE` (`_start==0`) trained 180 s in verified Practice fight → 84 `.gcda` profiles pulled/staged (223 `451`-locked on card) + `D:\ps2\t5_order.ld` (`KEEP (*(.crt0))` first; `GENERATE` does not emit `.gcno` siblings for `--gcda`) → `LTO=ON` + `PGO=USE` + `PS2_ORDER_FILE` (6 `pgo_filter_profiles.py` passes). Verified `_start at 0000000000000000`; `.text` **57.06 MiB** (`59,831,177` B), `.nro` **57.85 MiB** (`60,655,813` B).
+  - **30-min multi-scene Switch soak** (`t5_p2_soak_crash.log`, **1,904.9 s / 31.75 min**, `1,824` `[waits]` samples, `110,160` deko submissions, `PS2_VU_COUNT=1`):
+    - `0–5 min` (n=300): fps med **59.9** (avg 59.9), frame ms p99 **16.78**, emu CPU med **16.63 ms**
+    - `10–15 min` (n=300): fps med **56.2** (avg 56.4), frame ms p99 **18.42**, emu CPU med **15.64 ms**
+    - `25–30 min` (n=264): fps med **56.1** (avg 56.1), frame ms p99 **17.92**, emu CPU med **15.71 ms**
+    - Totals: **0** No-JIT halts, **0** VU1 interpreted/s, **0** VU0/IOP interpreter fallbacks, **0** device-lost, **0** skipped deko dispatches. (Post-soak Horizon error dialog observed hours later after server restart, outside the 31.75 min log.)
+    - FLIP (`p3_fight.png` vs `soak_fight.png`): mean **0.17475**, p95 **0.50745**, max **0.99735** (idle-pose timing jitter; screenshot identity verified).
+  - **PC `iop.txt` evidence run** (`PS2_IOP_MANIFEST=t5_pc_iop.txt` on `native-Tekken-5\ps2run.exe`): 8 non-HLE IRX modules recorded (`sio2man`, `Sound_Device_Library`, `sdr_driver`, `SPU2_Synthesizer_Module`, `sbse_drv`, `NU_File_Manager`, `NU_SOUND`, `NU-Stream_module`); HLE modules (`PADMAN`, `MCMAN`, `MCSERV`, `CDVDFSV`) excluded; addresses/sizes/hashes only.
+  - **Card restored**: `Tekken-5.nro` SHA-256 `f6addaea5206...`, `launch.txt` SHA-256 `2850647ee170...` (verified via `hash_file`).
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,

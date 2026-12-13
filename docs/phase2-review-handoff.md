@@ -1,19 +1,18 @@
-# Phase 2 Technical Review & Agent Handoff — ps22switch (2026-12-12)
+# Phase 2 Technical Review & Agent Handoff — ps22switch (2026-12-13)
 
-State at HEAD `ee8a680` on branch `test-upstream-merge-2026-12` (parent `d621245` = Phase 1
-closeout; 14 Phase-2 commits, 40 files, +3165/−42, **zero edits under `games/*/gen/*.cpp`** —
-verify with `git diff --name-only d621245..HEAD`).
+State at HEAD `1002275` (+ this closeout doc commit) on branch `test-upstream-merge-2026-12` (parent `d621245` = Phase 1
+closeout; **zero edits under `games/*/gen/*.cpp`** — verify with `git diff --name-only d621245..HEAD`).
 Live state of record remains `PS2_PROJECT_STATE.md`. Console: Switch FW 20.5.0 / Atmosphere 1.9.5 /
 sys-autopilot 1.6.0 @ 192.168.8.221 (FTP 5000, MCP 4150). Clock profile in all launches:
 CPU 1785 / GPU 921.6 / MEM 1600 MHz.
 
 ## Verdict up front
 
-Phase 2 M1+M2 as written in `D:\ps2\phase2.md` are executed. Almost everything shipped is
-**opt-in and default-off**, because on adjacent-pair Switch A/B measurements the wins were small
-(mode2 −1.3% emu CPU, linker ordering −2.3%) and several passes were neutral or rejected.
-`phase2.md` ends at the Milestone 3 heading (line 71): **M3/M4 scope is undefined and was not
-invented** — that is the blocking open item for further milestone work.
+Phase 2 M1–M4 are complete and verified. Almost all new codegen passes are **opt-in and default-off**
+after adjacent-pair Switch A/B measurements showed small gains (mode2 −1.3% emu CPU, linker ordering −2.3%)
+or neutral/regressive behavior (clip-live, mirror loads, CRT). The cumulative LTO + PGO + `t5_order.ld`
+build passed `_start==0`, `gen-check`, and a 31.75-minute multi-scene Switch soak with zero halts,
+zero VU/IOP interpreter fallbacks, and zero device-lost events.
 
 ## Milestone audit (measured, hardware unless noted)
 
@@ -126,6 +125,15 @@ invented** — that is the blocking open item for further milestone work.
   dominated; screenshot identity verified. Self-compare sanity 0.0.
 - Card restored to Phase 1 gate state after every A/B (hashes verified each time); staging
   folders removed at the end.
+
+### M3 & M4 Closeout (`fb1424e`..`1002275`, 2026-12-13)
+- **M3 (`fb1424e`, `7f98ce6`)**: `iop.txt` manifest (`PS2_IOP_MANIFEST`), `ioprecomp` static IRX lifter + hash/base fallback, dual-path `.pnach` codegen (frame-latched), SPU core-mode telemetry.
+  - PC `iop.txt` evidence run (`native-Tekken-5\ps2run.exe`): 8 non-HLE IRX modules recorded (`sio2man`, `Sound_Device_Library`, `sdr_driver`, `SPU2_Synthesizer_Module`, `sbse_drv`, `NU_File_Manager`, `NU_SOUND`, `NU-Stream_module`); HLE modules excluded; addresses/sizes/hashes only.
+  - Switch pnach-neutrality adjacent pair (`p3` prod vs `n2` pnach, `n1` pnach): `n1` 58.1 fps / 17.21 ms med, `p3` 57.0 fps / 17.56 ms med (emu CPU 17.49 ms), `n2` 58.2 fps / 17.18 ms med (emu CPU 17.18 ms) — **neutral-or-better**.
+- **M4 (`14b791a`, `88b7cf4`, `3b54a2b`, `1002275`)**: overlay capture + coverage stream, static CFG jump-table slicer, harvest explorer + concolic escalation.
+- **Cumulative build + 30-min soak**: `generated/Tekken-5` (`gen-check` OK: 241 EE units + 6 VU files) built with `LTO=ON` + `PGO=USE` (84 `.gcda` staged, 6 filter passes) + `D:\ps2\t5_order.ld` (`_start==0`, `.text` 57.06 MiB, `.nro` 57.85 MiB).
+  - Soak (`t5_p2_soak_crash.log`, 1,904.9 s / 31.75 min, 1,824 `[waits]` samples): `0–5 min` 59.9 fps / p99 16.78 ms / emu CPU 16.63 ms; `10–15 min` 56.2 fps / p99 18.42 ms / emu CPU 15.64 ms; `25–30 min` 56.1 fps / p99 17.92 ms / emu CPU 15.71 ms. Totals: **0** No-JIT halts, **0** VU/IOP fallbacks, **0** device-lost. FLIP (`p3_fight.png` vs `soak_fight.png`): mean **0.17475**, max **0.99735** (idle-pose jitter).
+  - Switch card restored to `Tekken-5.nro` (`f6addaea5206...`) and `launch.txt` (`2850647ee170...`), hash-verified.
 
 ## What didn't work / was rejected
 
