@@ -649,7 +649,8 @@ Look classify(const std::uint32_t *s, bool decodable) {
     if (zte && s[6] != 0x31 && s[6] != 0x32 && s[6] != 0x3A) { l.why = "depth format"; return l; }  // 24 and 16 bits fit the card's float depth exactly; 32 bits do not
     if ((flags & 2u) && !decodable) { l.why = "texture window or size"; return l; }
     if (flags & 2u) {
-        if (tc::is_msb_palette(s[14])) { l.why = "MSB-packed palette (8H/4HL/4HH)"; return l; }
+        static const bool reject_msb = std::getenv("PS2_HW_REJECT_MSB_PAL") && std::getenv("PS2_HW_REJECT_MSB_PAL")[0] == '1';
+        if (reject_msb && tc::is_msb_palette(s[14])) { l.why = "MSB-packed palette (8H/4HL/4HH)"; return l; }
         const std::uint32_t mu = (modes >> 24) & 3u;
         if (tc::is_ace_combat_minu_shuffle(mu, s[18] & 0x3FFu, s[14])) { l.why = "MINU=1015 channel shuffle"; return l; }
     }

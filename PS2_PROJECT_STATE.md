@@ -617,6 +617,15 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - **2x (`PS2_SCALE=2`, `t5_p3m4_2x.log`)**: `n=86`, `57.6` avg / `59.9` med FPS (`~46.9` fps in heavy scene tail), `16.69` ms med / `21.41` ms p99, rendering avg `325 ms/s`, `0` VU1 interpreted, `heap 558.0 MiB`.
 - **Card restored**: `Tekken-5.nro` SHA-256 `f6addaea5206...`, `launch.txt` SHA-256 `2850647ee170...` (verified via `hash_file`).
 
+### Multi-Title Phase 3 Switch Validation (Tekken 5, TTT1, Tekken 4, God of War II)
+- **Fix (`runtime/src/gs/gpu/hwdraw.cpp`)**: Gated `tc::is_msb_palette(s[14])` (`8H`/`4HL`/`4HH`) behind `PS2_HW_REJECT_MSB_PAL=1` (default OFF) because `hwdraw.cpp` natively decodes `0x1B`/`0x24`/`0x2C`. Also confirmed TTT1's stale pre-merge `launch.txt` flags (`PS2_GPU_UPLOAD_BLOCKS_HW=1`, `PS2_GS_HW_KEEP24=1`, `PS2_SUBMIT_ONCE=1`, `PS2_PARTS=1`, `PS2_HW_DECODE_KEEP=4`) caused texture corruption on post-merge runtime; standard post-merge `launch.txt` flags render TTT1 cleanly.
+- **Hardware Results (all `_start == 0000000000000000`, `0` VU1 interpreted fallbacks, `ctrl_reclaimed` leak-guard active)**:
+  - **Tekken 5** (`t5_p3m4_1x.log`, `241` EE / `6` VU): `58.7` avg / `59.0` med FPS, `16.95` ms med / `17.95` ms p99, clean Practice fight (`p3m4_1x_fight.jpg`).
+  - **Tekken Tag Tournament** (`ttt1_p3m4.log`, `54` EE / `2` VU, standard `launch.txt`): `55.9` avg / `55.4` med FPS, `18.05` ms med / `25.25` ms p99, `heap 510.3 MiB`, `ctrl_reclaimed 63,058`, clean Practice fight (`ttt1_std_live.jpg`).
+  - **Tekken 4** (`t4_p3m4.log`, `75` EE / `2` VU): `56.1` avg / `59.9` med FPS, `16.69` ms med / `25.91` ms p99, `heap 514.2 MiB`, `ctrl_reclaimed 146,738`, clean title + Devil Kazuya cutscene (`t4_live.jpg`, `t4_fight.jpg`).
+  - **God of War II** (`gow2_p3m4.log`, `118` EE / `10` VU): `49.0` avg / `40.1` med FPS, `24.94` ms med / `26.32` ms p99, `heap 473.7 MiB`, `ctrl_reclaimed 68,727`, clean Kratos title screen (`gow2_live.jpg`).
+- **SD Card Restored**: TTT1 (`945be479...`, `launch.txt` `6f1e3bcd...`), Tekken 4 (`b965f7f3...`), God of War II (`c1ae6b09...`) verified via `hash_file`.
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,
