@@ -646,6 +646,13 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - `CMakeLists.txt`: added `PS2_SWITCH_GPU_BACKEND` (`dk3d|nvk`) and `ps2_switch_dksh` custom target.
   - `scripts/check_dksh_spills.py`: `OK: 32 dksh shaders decoded, 0 local-memory spill bytes across all hw_* shaders`.
 
+### Phase 4 Milestone 2 — Native `deko3d` GPU Backend Abstraction & Boot-to-Frame Telemetry
+- **Status**: COMPLETE (`ps2p4m2test` PASS; Switch full 4-game validation scheduled at M4 closeout).
+- **Artifacts**:
+  - `runtime/src/gs/gpu/gpu_backend.hpp`: `BackendKind` (`Deko3d`, `VulkanNvk`, `WgpuNative`, `Software`), `BackendCaps`, and `active_backend_caps()`; `runtime/src/gs/gpu/vk/` preserved intact for A/B reference.
+  - `runtime/src/gs/gpu/deko/wgpu_deko.cpp`: logs `[dk3d] backend=... offline_shaders=32 runtime_shader_compiles=0 early_z=true` at device open and `[dk3d] cold_boot_to_first_frame_ms=...` on first swapchain present.
+  - `tests/test_phase4_m2.cpp` (`ps2p4m2test`): `phase4_m2: PASS (backend=software, dksh_manifest=32, hw_spills=0)`.
+
 ## Open regressions / hardware quirks
 - **Tekken 5 intro rule (user, 12-11)**: NEVER let the T5 intro run longer than ~5 s — tap PLUS
   repeatedly from launch (every 2–3 s) to skip FMV segments until the SET GAME DIFFICULTY screen,

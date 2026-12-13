@@ -253,6 +253,9 @@ if(NOT EMSCRIPTEN)
     # Phase 3 M4.2: verified NEON override kernels test: ninja ps2optkerneltest
     add_executable(ps2optkerneltest EXCLUDE_FROM_ALL tests/test_opt_kernels.cpp runtime/src/opt_kernels/neon_kernels.cpp)
     target_include_directories(ps2optkerneltest PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/opt_kernels")
+    # Phase 4 M2: GPU backend abstraction + dksh_manifest gate: ninja ps2p4m2test
+    add_executable(ps2p4m2test EXCLUDE_FROM_ALL tests/test_phase4_m2.cpp)
+    target_include_directories(ps2p4m2test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src/gs/gpu")
     if(WIN32)
         target_link_libraries(ps2icachetest PRIVATE synchronization)
         target_link_libraries(ps2crttest PRIVATE synchronization)

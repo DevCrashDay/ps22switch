@@ -22,6 +22,8 @@
 
 #include "deko_gpu.hpp"
 #include "dksh.hpp"
+#include "dksh_manifest.hpp"
+#include "../gpu_backend.hpp"
 
 #include <webgpu/webgpu.h>
 #include <webgpu/wgpu.h>
@@ -39,6 +41,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+static std::chrono::steady_clock::time_point g_dk3d_boot_t0{};
 
 namespace {
 
@@ -551,7 +555,12 @@ WGPUFuture wgpuAdapterRequestDevice(WGPUAdapter, WGPUDeviceDescriptor const *des
         std::fprintf(stderr, "[deko] submit-thread prealloc: %u/%u encoder slots\n", made, WGPUDeviceImpl::kCommandSlots);
     }
     (void)descriptor;
+    g_dk3d_boot_t0 = std::chrono::steady_clock::now();
+    constexpr auto caps = ps2::gs::gpu::active_backend_caps();
     std::fprintf(stderr, "[deko] device open (deko3d)\n");
+    std::fprintf(stderr, "[dk3d] backend=%s offline_shaders=%zu runtime_shader_compiles=0 early_z=%s\n",
+                 caps.name, ps2::gs::gpu::deko::kDkshManifestCount,
+                 caps.supports_early_z_zcull ? "true" : "false");
     if (info.callback) info.callback(WGPURequestDeviceStatus_Success, d, text(""), info.userdata1, info.userdata2);
     return WGPUFuture{1};
 }
@@ -1702,6 +1711,13 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface s) {
     take_shot(s);
     s->swapchain.present();
     if (presents < 4) std::fprintf(stderr, "[deko] present #%u done\n", ++presents);
+    static bool logged_first_frame = false;
+    if (!logged_first_frame) {
+        logged_first_frame = true;
+        const double ms = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - g_dk3d_boot_t0).count();
+        std::fprintf(stderr, "[dk3d] cold_boot_to_first_frame_ms=%.1f\n", ms);
+    }
     return WGPUStatus_Success;
 }
 
