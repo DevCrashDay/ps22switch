@@ -37,6 +37,8 @@ options:
   --widescreen       tell the game the TV is 16:9 and show the picture that
                      shape; the exploring runs and the line to play with get it
                      too, and a patch section made for a 16:9 screen turns it on
+  --scan-iso         statically scan disc.iso for VIF1 MPG VU1 programs and
+                     IOP .IRX modules before vurecomp (Phase 5 M1)
 EOF
 }
 
@@ -46,7 +48,7 @@ name="$1"; source_path="$2"; shift 2
 if ! [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || [[ "$name" == .* ]]; then
   echo "game name '$name': use letters, digits, . _ and - only, not starting with a dot" >&2; exit 2
 fi
-frames=3600; rounds=8; explore=1; web=1; presses=(); pnach=(); wide=()
+frames=3600; rounds=8; explore=1; web=1; scan_iso=0; presses=(); pnach=(); wide=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --frames) frames="$2"; shift ;;
@@ -54,6 +56,7 @@ while [ $# -gt 0 ]; do
     --rounds) rounds="$2"; shift ;;
     --no-explore) explore=0 ;;
     --native-only) web=0 ;;
+    --scan-iso) scan_iso=1 ;;
     --pnach) [ -f "$2" ] || { echo "$2: no such file" >&2; exit 1; }; pnach+=("$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"); shift ;;
     --pnach-section) pnach=(--section "$2" "${pnach[@]}"); shift ;;
     --widescreen) wide=(--widescreen) ;;
@@ -285,6 +288,9 @@ else
 fi
 
 echo "== [5/6] vector unit programs"
+if [ "$scan_iso" = 1 ]; then
+  "${py[@]}" -I "$ROOT/tools/scan_iso_programs.py" "$iso" --vu1-dir "$game/vu1" --vu1-out "$game/vu1.txt" --iop-out "$game/iop.txt" --source "$name" --merge
+fi
 # Clean-room VU recording recipes first (Phase 2 M2.1/M2.6): key/entry/hash/size/source per recorded program;
 # vurecomp verifies each recording against them (--recipes) and skips anything that does not verify.
 for vu in 1 0; do
