@@ -813,7 +813,13 @@ void __libnx_initheap(void) {
 
 extern "C" char **__system_argv __attribute__((weak));
 extern "C" int __system_argc __attribute__((weak));
+// The renderer switches every measured game runs with, so a new port starts fast; a NAME=value line of launch.txt wins (NAME=0: off).
+// 16 image pairs and KEEP24: God of War II, Save 10/10, 32.7 -> 29.1 ms of GPU time a frame. HW_DECODE: its film 35.8 -> 27.5 ms.
+constexpr const char *kSwitchDefaults[][2] = {{"PS2_GS_HW", "1"},        {"PS2_HW_DECODE", "1"},         {"PS2_GS_HW_SLOTS", "16"},
+                                              {"PS2_GS_HW_KEEP24", "1"}, {"PS2_GS_HW_LAZY_Z", "1"},      {"PS2_GS_HW_SCISSOR_LOAD", "1"},
+                                              {"PS2_LAZY_CLUT", "1"},    {"PS2_GS_HW_ZFMT", "auto"}};
 __attribute__((constructor(101))) void switch_early_environment() {
+    for (const auto &d : kSwitchDefaults) setenv(d[0], d[1], 0);
     if (!&__system_argc || !&__system_argv || __system_argc < 1 || !__system_argv || !__system_argv[0]) return;
     std::string path = __system_argv[0];
     const std::size_t slash = path.find_last_of('/');

@@ -52,6 +52,12 @@ inline std::string env(const char *name) {
 #endif
 }
 
+// An on/off switch: on when it has a value other than 0, so NAME=0 in launch.txt turns off what a default turned on.
+inline bool env_on(const char *name) {
+    const std::string v = env(name);
+    return !v.empty() && v != "0";
+}
+
 // Sets an environment value for this process and the code it runs later; the value is UTF-8. env() reads back exactly what
 // was set, also for names with characters outside the ANSI code page. Returns false when the system refused.
 inline bool set_env(const char *name, const std::string &value) {

@@ -2224,7 +2224,7 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
         previous = rgba;
         return true;
     }
-    static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
+    static const bool weave_off = os::env_on("PS2_NO_DEINTERLACE");
     const bool blend = (r.smode2 & 3u) == 3u && !weave_off;
     for (std::size_t i = 0; i < rgba.size(); ++i) {
         const std::uint32_t c = rgba[i];

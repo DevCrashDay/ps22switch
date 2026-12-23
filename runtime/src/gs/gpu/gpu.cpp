@@ -675,7 +675,7 @@ int mode() {
 bool enabled() { return mode() != 0; }
 // PS2_GPU_SUBMIT_HW=1: the hardware rasterizer path hands its pictures over too (off by default: the thread was made for the compute path).
 bool hw_ok() {
-    static const bool on = std::getenv("PS2_GPU_SUBMIT_HW") != nullptr;
+    static const bool on = os::env_on("PS2_GPU_SUBMIT_HW");
     return on;
 }
 }  // namespace post
@@ -3925,7 +3925,7 @@ int hw_find_rt_slot(const Batch &b, int &rx0_out, int &ry0_out, int &rx1_out, in
     if (!rt_on) return -1;
     const std::size_t n_setups = b.setups.size() / kSetupWords;
     if (!n_setups) return -1;
-    static const bool keep24 = std::getenv("PS2_GS_HW_KEEP24") != nullptr;
+    static const bool keep24 = os::env_on("PS2_GS_HW_KEEP24");
     const int split_mode = hw_split_mode();
     // Precompute UV bounding box if all prims are triangles or sprites (for tightening large tw/th like 1024)
     bool all_sprites = !b.prims.empty();
@@ -4169,8 +4169,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
     if (g_hw_slots > 1 && g_hw_current != slot) {
         HwImages &left = g_hw_slot[g_hw_current];
         // PS2_GS_HW_KEEP24=1: a 24-bit frame stays good too (its write-back keeps memory's top byte, and a write there drops the image)
-        static const bool keep24 = std::getenv("PS2_GS_HW_KEEP24") != nullptr;
-        static const bool keep_masked = std::getenv("PS2_GS_HW_KEEPMASKED") != nullptr;  // PS2_GS_HW_KEEPMASKED=1: masked pairs stay too (experiment)
+        static const bool keep24 = os::env_on("PS2_GS_HW_KEEP24");
+        static const bool keep_masked = os::env_on("PS2_GS_HW_KEEPMASKED");  // PS2_GS_HW_KEEPMASKED=1: masked pairs stay too (experiment)
         // PS2_GS_HW_PARTIAL: a masked pair stays, with its masked rect marked stale (the write-back below puts what the
         // mask let through into video memory; the masked-in pixels reload before the next draw into the pair)
         static const bool partial_leave = ps2::os::env("PS2_GS_HW_PARTIAL") != "0";
@@ -4231,7 +4231,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
     h.used = ++g_hw_tick;
     // PS2_GS_HW_LAZY_Z=1: depth is loaded only for batches that read or write it. Post-processing passes do neither (Tekken 5 even
     // points the depth buffer at the picture itself for them), and a full-screen depth load costs about a millisecond on the Switch.
-    static const bool lazy_z = std::getenv("PS2_GS_HW_LAZY_Z") != nullptr;
+    static const bool lazy_z = os::env_on("PS2_GS_HW_LAZY_Z");
     bool need_z = !lazy_z;
     for (std::uint32_t i = 0; i < prims && !need_z; ++i) {
         const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(b.prims[static_cast<std::size_t>(i) * kPrimWords]) * kSetupWords;
@@ -4258,7 +4258,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         }
     }
     std::uint32_t load = 0;
-    static const bool stats = std::getenv("PS2_GS_HW_STATS") != nullptr;
+    static const bool stats = os::env_on("PS2_GS_HW_STATS");
     if (stats && ++g_hw_why.batches % 4000 == 0)
         std::fprintf(stderr, "[gshw] batches %llu: loads for other buffers %llu, for a bigger box %llu, after a change of memory %llu; write-backs %llu (with depth %llu), %llu of them because memory was read or written; partial marks c%llu z%llu, drops %llu; slot deaths leave %llu (masked %llu, fpsm %llu) evict %llu overlap %llu; rt hits %llu copies %llu\n",
                      static_cast<unsigned long long>(g_hw_why.batches), static_cast<unsigned long long>(g_hw_why.switched), static_cast<unsigned long long>(g_hw_why.grown),
@@ -4319,7 +4319,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         }
         // PS2_GS_HW_SCISSOR_LOAD=1: take the whole of the batch's scissor rectangles at once. No shape can draw outside them, and a box
         // that grows batch by batch costs a write-back and a load of colour and depth each time.
-        static const bool whole = std::getenv("PS2_GS_HW_SCISSOR_LOAD") != nullptr;
+        static const bool whole = os::env_on("PS2_GS_HW_SCISSOR_LOAD");
         if (whole) {
             for (std::uint32_t i = 0; i < prims; ++i) {
                 const std::uint32_t *sc = b.setups.data() + static_cast<std::size_t>(b.prims[static_cast<std::size_t>(i) * kPrimWords]) * kSetupWords;
@@ -4948,44 +4948,28 @@ void emit_pre() {
         if (!clut && g_upload_blocks) {  // the uploads in 8 x 8 squares (upload in gs.wgsl, prm(3) = 1), when every record allows it
             bool fits = true;
             for (std::size_t k = i; k < j && fits; ++k) fits = upload_in_squares(g_pre[k].rec);
-            // PS2_GPU_UPLOAD_BLOCKS_HW=1: mixed mode (prm(3) = 2): eligible records run in squares, the rest one thread
-            // per pixel in the same dispatch (word 15 flags them), so one group need not fall back whole
-            static const bool mixed = os::env("PS2_GPU_UPLOAD_BLOCKS_HW") == "1";
-            if (fits || mixed) {
+            if (fits) {
                 std::uint32_t *records = g_arena.grow(count * 16u);
                 const std::uint32_t offset = static_cast<std::uint32_t>(records - g_arena.data());
-                std::uint32_t squares = 0, threads = 0;
+                std::uint32_t squares = 0;
                 for (std::size_t k = i; k < j; ++k) {
                     const std::uint32_t *q = g_pre[k].rec;
                     std::uint32_t *r = records + (k - i) * 16;
                     std::memcpy(r, q, 11 * 4);
-                    const bool sq = upload_in_squares(q);
-                    if (sq) {
-                        const std::uint32_t first = q[6] / q[5], last = (q[6] + q[7] - 1) / q[5];
-                        const std::uint32_t bx0 = q[3] / 8, bx1 = (q[3] + q[5] - 1) / 8, by0 = (q[4] + first) / 8, by1 = (q[4] + last) / 8;
-                        r[11] = squares;
-                        r[12] = bx0;
-                        r[13] = by0;
-                        r[14] = bx1 - bx0 + 1;
-                        r[15] = 0;
-                        squares += (bx1 - bx0 + 1) * (by1 - by0 + 1);
-                    } else {
-                        r[11] = squares;  // keeps the square search monotonic across this record
-                        r[12] = threads;
-                        r[13] = r[14] = 0;
-                        r[15] = 1;
-                        threads += q[7];
-                    }
+                    const std::uint32_t first = q[6] / q[5], last = (q[6] + q[7] - 1) / q[5];
+                    const std::uint32_t bx0 = q[3] / 8, bx1 = (q[3] + q[5] - 1) / 8, by0 = (q[4] + first) / 8, by1 = (q[4] + last) / 8;
+                    r[11] = squares;
+                    r[12] = bx0;
+                    r[13] = by0;
+                    r[14] = bx1 - bx0 + 1;
+                    r[15] = 0;
+                    squares += (bx1 - bx0 + 1) * (by1 - by0 + 1);
                 }
                 if (g_live) {
                     hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
                     for (std::size_t k = i; k < j; ++k) hw::live_writer(g_pre[k].range.lo, g_pre[k].range.hi);
                 }
-                if (squares || threads) {
-                    const std::uint32_t mode = mixed ? 2u : 1u;
-                    const std::uint32_t workgroups = std::max(squares, (threads + 63) / 64);
-                    g_commands.push_back({kUpload, std::min(workgroups, 1024u), (workgroups + 1023) / 1024, push_params({offset, count, squares, mode})});
-                }
+                g_commands.push_back({kUpload, std::min(squares, 1024u), (squares + 1023) / 1024, push_params({offset, count, squares, 1u})});
                 i = j;
                 continue;
             }
@@ -8537,7 +8521,7 @@ void flush_pending_cluts() {
 }
 
 void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
-    static const bool lazy = std::getenv("PS2_LAZY_CLUT") != nullptr;
+    static const bool lazy = os::env_on("PS2_LAZY_CLUT");
     if (!lazy) {
         load_clut_now(tex0, texclut);
         return;
@@ -8563,7 +8547,7 @@ void texflush() { ++g_texflushes; }
 // which waits for everything submitted before it, so the GPU cannot overlap two submissions anyway: a fight makes 78 of them a
 // second, and about 400 ms of every second of the GPU's time is not inside any dispatch - the drains are the first suspect.
 static bool submit_once() {
-    static const bool on = std::getenv("PS2_SUBMIT_ONCE") != nullptr;
+    static const bool on = os::env_on("PS2_SUBMIT_ONCE");
     return on;
 }
 
@@ -9422,7 +9406,7 @@ bool present(const DisplaySource &src) {
     }
     log.skipped(false);
     const std::uint32_t current = field_base(g_field), previous = field_base(g_field + 1);
-    static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
+    static const bool weave_off = os::env_on("PS2_NO_DEINTERLACE");
     const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
     const std::uint32_t param = display_params(src, current);
     push_display(src, current, param);
