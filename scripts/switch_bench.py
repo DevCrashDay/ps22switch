@@ -271,15 +271,23 @@ def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int, onc
             tap("A")
             time.sleep(seconds or scene["seconds"])
             shot(out / f"{name}.jpg")
-            try:  # a running program keeps its log to itself: if it can be read now, the program has stopped
-                pull(f"{home}/ps2run.log", out / f"{name}.log")
-                crashed = True
-                tap("A", wait=4.0)  # the "closed because of an error" message
-            except ftplib.error_temp:
-                crashed = False
+
+            def running():  # a running program keeps its log to itself: if it can be read, the program has stopped
+                try:
+                    pull(f"{home}/ps2run.log", out / f"{name}.now.log")
+                    return False
+                except ftplib.error_temp:
+                    return True
+
+            crashed = not running()
+            if crashed:
+                (out / f"{name}.now.log").replace(out / f"{name}.log")
+                tap("A", wait=6.0)  # the "closed because of an error" message; without one, this starts the game again
+            if not crashed or running():
                 tap("HOME", wait=2.0)
                 tap("X", wait=1.2)
                 tap("A", wait=5.0)
+            if not crashed:
                 pull(f"{home}/ps2run.log", out / f"{name}.log")
             r = summary((out / f"{name}.log").read_text(encoding="utf-8", errors="replace"), last)
             r["crashed"] = crashed

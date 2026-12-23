@@ -288,8 +288,9 @@ fn cache_bits_at(offset: u32, bit: u32, count: u32) -> u32 {
 // value through the same write as before; only which thread does it changes. The squares make the threads that run side by side write
 // neighbouring places of graphics memory (a 32-bit texture's 8 x 8 block is 256 bytes in a row), and the search for the record and the
 // division of a pixel's number by the row width are done once per square instead of once per pixel.
-@compute @workgroup_size(64)
-fn upload(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+// `whole_words`: rectangles of 4- and 8-bit texels that fill whole words are written a word at a time. Two programs instead of a test in
+// one: that code doubles the program, which cost Tekken Tag, whose uploads never take it, 1.2 ms of GPU time a frame on the Switch.
+fn upload_run(gid: vec3<u32>, wid: vec3<u32>, lid: u32, whole_words: bool) {
     let records = prm(0u);
     var r = 0u;
     var k = 0u;
@@ -356,7 +357,7 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
     let src_off = data[r + 8u];
     let src_bit = data[r + 9u];
     let from_cache = (data[r + 10u] & 0x80000000u) != 0u;
-    if (SCALE == 1u && psm == 0x14u && (sax & 31u) == 0u && (say & 3u) == 0u && (rw & 31u) == 0u &&
+    if (whole_words && SCALE == 1u && psm == 0x14u && (sax & 31u) == 0u && (say & 3u) == 0u && (rw & 31u) == 0u &&
         (done % (4u * rw)) == 0u && (pixels % (4u * rw)) == 0u && sax + rw <= 2048u && say + (done + pixels) / rw <= 2048u) {
         if ((x & 0x18u) != 0u || (y & 2u) != 0u) {
             return;
@@ -389,7 +390,7 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
         atomicStore(&vram[l.word], packed);
         return;
     }
-    if (SCALE == 1u && psm == 0x13u && (sax & 15u) == 0u && (say & 3u) == 0u && (rw & 15u) == 0u &&
+    if (whole_words && SCALE == 1u && psm == 0x13u && (sax & 15u) == 0u && (say & 3u) == 0u && (rw & 15u) == 0u &&
         (done % (4u * rw)) == 0u && (pixels % (4u * rw)) == 0u && sax + rw <= 2048u && say + (done + pixels) / rw <= 2048u) {
         if ((x & 8u) != 0u || (y & 2u) != 0u) {
             return;
@@ -432,6 +433,16 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) 
         }
     }
     write_pixel(psm, data[r], data[r + 1u], x, y, v);
+}
+
+@compute @workgroup_size(64)
+fn upload(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    upload_run(gid, wid, lid, false);
+}
+
+@compute @workgroup_size(64)
+fn upload_packed(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) lid: u32) {
+    upload_run(gid, wid, lid, true);
 }
 
 @compute @workgroup_size(64)

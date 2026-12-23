@@ -162,6 +162,7 @@ WGPUComputePipeline g_raster_mip = nullptr;
 // The draw program for batches whose tile lists are kept per strip (PS2_GPU_STRIPS, STRIPS in gs.wgsl), plain and with mipmap levels (built with
 // g_raster_mip); nullptr without strips.
 WGPUComputePipeline g_raster_strips = nullptr, g_raster_strips_mip = nullptr;
+WGPUComputePipeline g_upload_packed = nullptr;  // upload_packed in gs.wgsl; null: a shader file without it
 std::thread *g_raster_mip_thread = nullptr;  // never destroyed: a running thread's destructor at exit would end the program
 std::atomic<bool> g_raster_mip_ready{false};
 std::mutex g_raster_mip_lock;
@@ -174,10 +175,12 @@ struct Command {
     bool mip = false;  // kRaster only: the batch carries a mipmap table, so it needs the draw program built with HAS_MIP (g_raster_mip)
     std::uint32_t slot = 0;  // hw 1, 2 and 4: which image pair
     bool strips = false;  // kRaster only: the batch's tile lists are kept per strip (g_raster_strips)
+    bool packed = false;  // kUpload only: most of it is 4- and 8-bit texels, for the program that writes those a word at a time
 };
 
 // The program a draw command runs. A batch with a mipmap table runs the HAS_MIP program, and waits here, once, until it is built.
 WGPUComputePipeline pipeline_of(const Command &c) {
+    if (c.packed && g_upload_packed) return g_upload_packed;
     if (c.pipeline != kRaster) return g_pipelines[c.pipeline];
     if (!c.mip) return c.strips ? g_raster_strips : g_pipelines[kRaster];
     if (!g_raster_mip_ready.load(std::memory_order_acquire)) {
@@ -4968,6 +4971,14 @@ void emit_pre() {
         }
         if (g_emit.on) ++g_emit.groups;
         const std::uint32_t count = static_cast<std::uint32_t>(j - i);
+        std::uint64_t texels = 0, narrow = 0;  // all of them, and those of 4- and 8-bit textures
+        if (!clut)
+            for (std::size_t k = i; k < j; ++k) {
+                const std::uint32_t psm = g_pre[k].rec[2], n = g_pre[k].rec[7];
+                texels += n;
+                if (psm == 0x13u || psm == 0x14u) narrow += n;
+            }
+        const bool packed = narrow * 2 > texels;
         if (!clut && g_upload_blocks) {  // the uploads in 8 x 8 squares (upload in gs.wgsl, prm(3) = 1), when every record allows it
             bool fits = true;
             for (std::size_t k = i; k < j && fits; ++k) fits = upload_in_squares(g_pre[k].rec);
@@ -4993,6 +5004,7 @@ void emit_pre() {
                     for (std::size_t k = i; k < j; ++k) hw::live_writer(g_pre[k].range.lo, g_pre[k].range.hi);
                 }
                 g_commands.push_back({kUpload, std::min(squares, 1024u), (squares + 1023) / 1024, push_params({offset, count, squares, 1u})});
+                g_commands.back().packed = packed;
                 i = j;
                 continue;
             }
@@ -5014,6 +5026,7 @@ void emit_pre() {
         const std::size_t before = g_commands.size();
         if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
+        if (packed && g_commands.size() > before) g_commands.back().packed = true;
         if (g_bench.capturing && hw::enabled() && g_commands.size() > before) {
             Range both;
             for (std::size_t k = i; k < j; ++k) both.add(g_pre[k].range.lo, g_pre[k].range.hi);
@@ -5815,7 +5828,7 @@ struct GsCap2 {
         if (!g_param_records.empty()) put(g_param_records.data(), g_param_records.size() * kParamStride);
         for (const Command &c : g_commands) {
             const std::uint32_t rec[8] = {static_cast<std::uint32_t>(c.pipeline), c.x, c.y, c.param, c.hw, c.slot,
-                                          (c.mip ? 1u : 0u) | (c.strips ? 2u : 0u), 0};
+                                          (c.mip ? 1u : 0u) | (c.strips ? 2u : 0u) | (c.packed ? 4u : 0u), 0};
             put(rec, sizeof rec);
         }
         for (const HwPass &hp : g_hw_passes) {
@@ -5954,7 +5967,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     }
     Pipeline current = kPipelines;
-    bool current_mip = false, current_strips = false;  // a batch kept per strip runs another program (g_raster_strips)
+    bool current_mip = false, current_strips = false, current_packed = false;  // a batch kept per strip runs another program (g_raster_strips)
     ++g_submits;
     ++g_total_passes;
     static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
@@ -6085,12 +6098,13 @@ void submit(WGPUTextureView present_view = nullptr) {
             pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
             current = kPipelines;
         }
-        if (c.pipeline != current || c.mip != current_mip || c.strips != current_strips) {
+        if (c.pipeline != current || c.mip != current_mip || c.strips != current_strips || c.packed != current_packed) {
             wt::Scope s(wt::kSetPipeline);
             wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
             current = c.pipeline;
             current_mip = c.mip;
             current_strips = c.strips;
+            current_packed = c.packed;
         }
         const std::uint32_t offset = c.param * kParamStride;
         {
@@ -6288,17 +6302,18 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
         for (std::size_t i = 0; i < g_bench.subs.size(); ++i) {
             WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
             Pipeline current = kPipelines;
-            bool current_mip = false, current_strips = false;
+            bool current_mip = false, current_strips = false, current_packed = false;
             for (std::size_t n = 0; n < g_bench.subs[i].commands.size(); ++n) {
                 const Command &c = g_bench.subs[i].commands[n];
                 if (skip & (1u << c.pipeline)) continue;
                 if (size_filter && size_filter <= 2 && c.pipeline == kRaster && ((c.x * c.y <= 8u) == (size_filter == 1))) continue;  // 1: leave out the small runs (8 tiles or fewer), 2: leave out the big ones
                 if (size_filter >= 3 && c.pipeline == kRaster && (g_bench_glow[i][n] != 0) == (size_filter == 3)) continue;  // 3: leave out the full-screen sprite passes (lane glow), 4: leave out all the others
-                if (c.pipeline != current || c.mip != current_mip || c.strips != current_strips) {
+                if (c.pipeline != current || c.mip != current_mip || c.strips != current_strips || c.packed != current_packed) {
                     wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
                     current = c.pipeline;
                     current_mip = c.mip;
                     current_strips = c.strips;
+                    current_packed = c.packed;
                 }
                 const std::uint32_t offset = c.param * kParamStride;
                 wgpuComputePassEncoderSetBindGroup(pass, 0, bufs[i].group, 1, &offset);
@@ -7435,11 +7450,11 @@ static bool compile_pipelines() {
     const bool edges = g_scale_edges;
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one. `strips`: the draw program for
     // lists per strip (STRIPS in gs.wgsl, PS2_GPU_STRIPS)
-    auto make_pipeline = [=](int entry, bool mip, bool strips = false) {
+    auto make_pipeline = [=](int entry, bool mip, bool strips = false, const char *other_entry = nullptr) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
-        cd.compute.entryPoint = view(kEntryPoints[entry]);
+        cd.compute.entryPoint = view(other_entry ? other_entry : kEntryPoints[entry]);
         // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
         WGPUConstantEntry constants[9];
         std::size_t count = 0;
@@ -7472,6 +7487,8 @@ static bool compile_pipelines() {
         g_raster_mip_thread = nullptr;
     }
     if (g_raster_mip) wgpuComputePipelineRelease(g_raster_mip);
+    if (g_upload_packed) wgpuComputePipelineRelease(g_upload_packed);
+    g_upload_packed = nullptr;
     if (g_raster_strips) wgpuComputePipelineRelease(g_raster_strips);
     if (g_raster_strips_mip) wgpuComputePipelineRelease(g_raster_strips_mip);
     for (int i = 0; i < kPipelines; ++i) {
@@ -7505,6 +7522,7 @@ static bool compile_pipelines() {
         if (!g_pipelines[i]) return false;
     }
     if (strips && !(g_raster_strips = make_pipeline(kRaster, false, true))) return false;
+    if (shader_text.empty() || shader_text.find("fn upload_packed(") != std::string::npos) g_upload_packed = make_pipeline(kUpload, false, false, "upload_packed");
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
 #ifdef __EMSCRIPTEN__
     if (has_mip) build_mip();  // the browser build has no threads
