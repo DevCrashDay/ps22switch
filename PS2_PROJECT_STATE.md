@@ -952,3 +952,8 @@ units, float cause bits. Switch only: clang builtins for GCC, IOP live compiler 
   20 s): 41.2 fps, GPU list 24.07 ms, picture right, no faults. Before the merge (PGO + LTO): 41.6 / 23.82; GPU-limited, so this scene
   says little about the CPU side. Running: profile recording (temple + factory states). Next: USE + LTO build, A-B-B-A at temple and
   factory against `ttt_up2.nro`, then the Tekken 5 gate.
+- 2026-12-24 ~00:57 (canary 7): git `c77004d`, zero `games/*/gen/*.cpp` edits, no blobs. Console, saved states, cores 0xf, 1785/921.6/1600,
+  1x, 20 s a run, screenshots looked at: Tekken 4 Arena old PGO + LTO 37.2 / 37.3 fps (GPU 26.64 / 26.59 ms), merged plain 37.0 / 37.1
+  (26.75 / 26.68): no difference beyond noise. Tekken 5 Practice merged plain 59.8 (min 59.4), GPU 13.09 ms, grass right. Tekken Tag merged:
+  profiles recorded (temple 113 s, factory 151 s of play), USE + LTO built, 40.1 MB (before 36.9): VU1 programs 0.25 -> 2.2 MB of code,
+  from `vurecomp` 34. Running: A-B-B-A at temple and factory, `ttt_up2.nro` against it.
