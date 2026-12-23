@@ -57,20 +57,27 @@ def main() -> int:
                     )
                     src_path = Path(tmp) / path.name
                     src_path.write_text(src_text, encoding="utf-8", newline="\n")
-                words = wgsl_dksh.compile_program(naga, uam, src_path, src_text, entry, stages[entry], tmp)
-                if words[0] != 0x48534B44:
-                    print(f"FAIL: {entry} bad DKSH magic {hex(words[0])}")
-                    return 1
-                if (words[4] % 4) != 0:
-                    print(f"FAIL: {entry} unaligned program offset {words[4]}")
-                    return 1
-                gprs, scratch, _ = wgsl_dksh.decode_dksh_meta(words)
-                if entry.startswith("hw_") and stages[entry] in ("vert", "frag") and scratch > 0:
-                    print(f"FAIL: {entry} spilled {scratch}B local scratch")
-                    hw_spills += 1
-                if in_table.get(entry) != hashlib.sha256(b"".join(w.to_bytes(4, "little") for w in words)).hexdigest():
-                    stale.append(entry)
-                compiled += 1
+                for texel in (False, True) if path.name == "hw.wgsl" and stages[entry] == "frag" else (False,):
+                    name = entry + ("_texel" if texel else "")
+                    for attempt in range(6):  # uam gives one instruction of hw_full_vs a wait of 1 or 2 cycles, from run to run
+                        words = wgsl_dksh.compile_program(naga, uam, src_path, src_text, entry, stages[entry], tmp, texel=texel)
+                        if not words or in_table.get(name) == hashlib.sha256(b"".join(w.to_bytes(4, "little") for w in words)).hexdigest():
+                            break
+                    else:
+                        stale.append(name)
+                    if not words:  # reads neither video memory nor decoded textures: no second variant
+                        continue
+                    if words[0] != 0x48534B44:
+                        print(f"FAIL: {name} bad DKSH magic {hex(words[0])}")
+                        return 1
+                    if (words[4] % 4) != 0:
+                        print(f"FAIL: {name} unaligned program offset {words[4]}")
+                        return 1
+                    gprs, scratch, _ = wgsl_dksh.decode_dksh_meta(words)
+                    if entry.startswith("hw_") and stages[entry] in ("vert", "frag") and scratch > 0:
+                        print(f"FAIL: {name} spilled {scratch}B local scratch")
+                        hw_spills += 1
+                    compiled += 1
 
     if stale or len(in_table) != compiled:
         print(f"FAIL: the table does not hold what this compiler makes of the sources ({len(in_table)} entries, {compiled} compiled): "

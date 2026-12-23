@@ -20,6 +20,7 @@
 #include <pthread.h>
 #include <switch.h>
 
+#include "ps2/os.hpp"
 #include "deko_gpu.hpp"
 #include "dksh.hpp"
 #include "dksh_manifest.hpp"
@@ -199,6 +200,7 @@ struct WGPUDeviceImpl {
     // Image and sampler descriptors: deko3d binds images by handle, and a handle is an index into these two tables.
     std::shared_ptr<ps2::gs::gpu::deko::Memory> descriptors;
     std::uint32_t image_count = 0, sampler_count = 0;
+    std::uint32_t texel_bound[2] = {0xFFFFFFFFu, 0xFFFFFFFFu};  // the buffer textures this render pass has at bindings 5 and 6
     bool default_sampler = false;  // the sampler slot 0: what a binding that samples a texture uses
     // What the shim has actually done, for the log: a frame rate and a count of the work is the first thing a run should say.
     std::uint32_t submits = 0, passes = 0, draws = 0, dispatches = 0, skipped = 0;
@@ -211,6 +213,7 @@ struct WGPUQueueImpl {
 
 struct WGPUBufferImpl {
     WGPUDeviceImpl *device = nullptr;
+    std::uint32_t texel_slot = 0xFFFFFFFFu;  // its entry in the descriptor tables as a buffer texture (texel_reads)
     std::shared_ptr<ps2::gs::gpu::deko::Memory> memory;
     std::uint64_t size = 0;
     bool map_read = false;
@@ -351,8 +354,12 @@ bool to_deko_format(WGPUTextureFormat format, ps2::gs::gpu::deko::Format &out) {
 }
 
 // The image flags one of WebGPU's usage bits asks for.
-std::uint32_t to_deko_flags(WGPUTextureUsage usage) {
+// PS2_DEKO_COMPRESS=1: the depth images drawn into get the hardware's framebuffer compression, =2: the colour images too (experiment).
+std::uint32_t to_deko_flags(WGPUTextureUsage usage, WGPUTextureFormat format) {
+    static const int compress = std::getenv("PS2_DEKO_COMPRESS") ? std::atoi(std::getenv("PS2_DEKO_COMPRESS")) : 0;
+    const bool depth = format == WGPUTextureFormat_Depth32Float || format == WGPUTextureFormat_Depth16Unorm;
     std::uint32_t flags = 0;
+    if ((usage & WGPUTextureUsage_RenderAttachment) && compress >= (depth ? 1 : 2)) flags |= DkImageFlags_HwCompression;
     if (usage & WGPUTextureUsage_RenderAttachment) flags |= DkImageFlags_UsageRender;
     if (usage & WGPUTextureUsage_StorageBinding) flags |= DkImageFlags_UsageLoadStore;
     if (usage & (WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst)) flags |= DkImageFlags_Usage2DEngine;
@@ -700,7 +707,7 @@ WGPUTexture wgpuDeviceCreateTexture(WGPUDevice d, WGPUTextureDescriptor const *d
     t->format = descriptor->format;
     t->width = descriptor->size.width;
     t->height = descriptor->size.height;
-    t->image = d->gpu.image(t->width, t->height, format, to_deko_flags(descriptor->usage));
+    t->image = d->gpu.image(t->width, t->height, format, to_deko_flags(descriptor->usage, descriptor->format));
     if (!t->image) {
         const std::string message = "no memory for a texture of " + std::to_string(t->width) + "x" + std::to_string(t->height);
         delete t;
@@ -803,6 +810,13 @@ DkPrimitive to_primitive(WGPUPrimitiveTopology topology) {
     }
 }
 
+// PS2_DEKO_TEXEL=1: the drawing shaders read video memory and the decoded textures as buffer textures, through the texture cache
+// (the "_texel" modules of scripts/wgsl_dksh.py), instead of as storage buffers.
+bool texel_reads() {
+    static const bool on = ps2::os::env_on("PS2_DEKO_TEXEL");
+    return on;
+}
+
 // One DKSH module into the device's code memory, ready for dkShaderInitialize. False when uam has no module for that entry point, which
 // is a program this renderer cannot draw with (hw_writeback reads a depth texture, which naga cannot write as GLSL at all).
 bool load_program(WGPUDeviceImpl *d, const std::string &entry, DkShader &shader) {
@@ -811,7 +825,8 @@ bool load_program(WGPUDeviceImpl *d, const std::string &entry, DkShader &shader)
             shader = pair.second;
             return dkShaderIsValid(&shader);
         }
-    const ps2::gs::gpu::deko::DkshProgram *program = ps2::gs::gpu::deko::dksh_program(entry.c_str());
+    const ps2::gs::gpu::deko::DkshProgram *program = texel_reads() ? ps2::gs::gpu::deko::dksh_program((entry + "_texel").c_str()) : nullptr;
+    if (!program) program = ps2::gs::gpu::deko::dksh_program(entry.c_str());
     trace("  %s: module %p, %zu words", entry.c_str(), static_cast<const void *>(program), program ? program->count : 0);
     if (!program || !program->words || program->count < 6) {
         std::fprintf(stderr, "[deko] no compiled module for %s: that program cannot run (scripts/wgsl_dksh.py)\n", entry.c_str());
@@ -848,6 +863,15 @@ bool load_program(WGPUDeviceImpl *d, const std::string &entry, DkShader &shader)
     return true;
 }
 
+// One sampler for every sampling binding: the programs fetch whole texels, so its filtering never matters, only that it exists.
+void make_default_sampler(WGPUDeviceImpl *d) {
+    if (d->default_sampler) return;
+    auto *samplers = reinterpret_cast<DkSamplerDescriptor *>(d->descriptors->cpu + 1024 * sizeof(DkImageDescriptor));
+    dk::Sampler sampler;
+    dkSamplerDescriptorInitialize(&samplers[0], &sampler);
+    d->default_sampler = true;
+}
+
 // The handle of an image in the device's descriptor tables: an image descriptor for a storage image (what a compute program writes), an
 // image plus the default sampler for one that is read. deko3d binds textures and images by handle, and a handle is an index into those
 // tables - which is why the index is kept on the image itself: the same screen image is handed to gpu.cpp as a new texture object every
@@ -869,14 +893,32 @@ bool texture_handle(WGPUDeviceImpl *d, const std::shared_ptr<ps2::gs::gpu::deko:
         handle = dkMakeImageHandle(*slot);
         return true;
     }
-    if (!d->default_sampler) {
-        // One sampler for every sampling binding: the programs fetch whole texels, so its filtering never matters, only that it exists.
-        auto *samplers = reinterpret_cast<DkSamplerDescriptor *>(d->descriptors->cpu + 1024 * sizeof(DkImageDescriptor));
-        dk::Sampler sampler;
-        dkSamplerDescriptorInitialize(&samplers[0], &sampler);
-        d->default_sampler = true;
-    }
+    make_default_sampler(d);
     handle = dkMakeTextureHandle(*slot, 0);
+    return true;
+}
+
+// The handle of a whole storage buffer as a texture of 32-bit words. Same memory, so nothing is copied; a render pass drops the texture
+// cache's old lines when it begins.
+bool texel_handle(WGPUDeviceImpl *d, WGPUBufferImpl *buffer, DkResHandle &handle) {
+    if (!d->descriptors) return false;
+    make_default_sampler(d);
+    if (buffer->texel_slot == 0xFFFFFFFFu) {
+        if (d->image_count >= 1024) {
+            log_once("the image descriptor table is full");
+            return false;
+        }
+        dk::ImageLayout layout;
+        dk::ImageLayoutMaker{d->gpu.device()}.setType(DkImageType_Buffer).setFlags(0).setFormat(DkImageFormat_R32_Uint)
+            .setDimensions(static_cast<std::uint32_t>(buffer->size / 4)).initialize(layout);
+        dk::Image image;
+        image.initialize(layout, buffer->memory->block, 0);
+        DkImageView view;
+        dkImageViewDefaults(&view, &image);
+        buffer->texel_slot = d->image_count++;
+        dkImageDescriptorInitialize(&reinterpret_cast<DkImageDescriptor *>(d->descriptors->cpu)[buffer->texel_slot], &view, false, false);
+    }
+    handle = dkMakeTextureHandle(buffer->texel_slot, 0);
     return true;
 }
 
@@ -962,6 +1004,14 @@ void bind_group(DkCmdBuf cmd, const WGPUBindGroupImpl *group, bool compute, std:
                                        static_cast<std::uint32_t>(uniform ? std::min<std::uint64_t>(size, DK_UNIFORM_BUF_MAX_SIZE) : size)};
             if (loud) stage("  binding %u: %s at 0x%llx, %u bytes", entry.binding, uniform ? "uniform" : "storage",
                             static_cast<unsigned long long>(extents.addr), extents.size);
+            if (!compute && texel_reads() && (entry.binding == 5 || entry.binding == 6) && offset == 0) {
+                WGPUDeviceImpl *d = entry.buffer->device;
+                DkResHandle handle = 0;
+                if (d && texel_handle(d, entry.buffer, handle) && d->texel_bound[entry.binding - 5] != handle) {
+                    d->texel_bound[entry.binding - 5] = handle;
+                    dkCmdBufBindTextures(cmd, DkStage_Fragment, entry.binding, &handle, 1);
+                }
+            }
             for (DkStage where : kBufferStages) {
                 if (compute && where != DkStage_Compute) continue;
                 if (!compute && where == DkStage_Compute) continue;
@@ -1312,6 +1362,10 @@ WGPURenderPassEncoder wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder e, WG
     DkCmdBuf cmd = e->commands;
     ++e->device->passes;
     p->begin_report = e->device->time_mark(cmd);  // before the clears, which are part of the pass
+    if (texel_reads()) {  // compute programs may have written video memory or decoded textures since the last pass
+        dkCmdBufBarrier(cmd, DkBarrier_None, DkInvalidateFlags_Image);
+        e->device->texel_bound[0] = e->device->texel_bound[1] = 0xFFFFFFFFu;
+    }
     DkImageView color_view{}, depth_view{};
     const DkImageView *color = nullptr, *depth = nullptr;
     // Only through the view, which owns its image: gpu.cpp releases the screen's texture object as soon as the frame is handed over.

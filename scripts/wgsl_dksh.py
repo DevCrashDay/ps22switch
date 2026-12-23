@@ -187,7 +187,25 @@ def deatomize_load_store(glsl: str) -> str:
     return glsl
 
 
-def compile_program(naga, uam, wgsl_path: Path, wgsl_text: str, entry: str, stage: str, tmp: str):
+def texel_reads(glsl: str) -> str:
+    """The drawing shaders' reads of video memory (binding 5) and of the decoded textures (binding 6) as texel fetches from a buffer
+    texture over the same memory: the same words, but through the texture unit and its cache. wgpu_deko.cpp binds both ways."""
+    for n in (5, 6):
+        name = f"_group_0_binding_{n}_fs"
+        glsl = re.sub(rf"layout\([^)]*binding = {n}\) readonly buffer \w+ {{ uint {name}\[\]; }};", f"layout(binding = {n}) uniform usamplerBuffer {name};", glsl)
+        at = glsl.find(name + "[")
+        while at >= 0:
+            start = at + len(name) + 1
+            end, depth = start, 1
+            while depth:
+                depth += {"[": 1, "]": -1}.get(glsl[end], 0)
+                end += 1
+            glsl = f"{glsl[:at]}texelFetch({name}, int({glsl[start:end - 1]})).x{glsl[end:]}"
+            at = glsl.find(name + "[", at)
+    return glsl
+
+
+def compile_program(naga, uam, wgsl_path: Path, wgsl_text: str, entry: str, stage: str, tmp: str, texel=False):
     ext, uam_stage = STAGES[stage]
     glsl = Path(tmp) / f"{entry}.{ext}"
     dksh = Path(tmp) / f"{entry}.dksh"
@@ -198,6 +216,10 @@ def compile_program(naga, uam, wgsl_path: Path, wgsl_text: str, entry: str, stag
     norm_glsl = deatomize_load_store(single_exit(add_bindings(glsl.read_text(encoding="utf-8"), wgsl_text)))
     if stage == "frag" and entry not in DEPTH_WRITE_ALLOWLIST and "gl_FragDepth" in norm_glsl:
         sys.exit(f"Early-Z/ZCULL violation: {wgsl_path.name}:{entry} writes gl_FragDepth")
+    if texel:
+        plain, norm_glsl = norm_glsl, texel_reads(norm_glsl)
+        if norm_glsl == plain:
+            return None
     glsl.write_text(norm_glsl, encoding="utf-8", newline="\n")
     r = subprocess.run([uam, str(glsl), "-s", uam_stage, "-o", str(dksh)], capture_output=True, text=True)
     if r.returncode != 0 or not dksh.is_file():
@@ -256,6 +278,11 @@ def main():
                 words = compile_program(naga, uam, src_path, src_text, entry, stages[entry], tmp)
                 programs.append((entry, stages[entry], words))
                 print(f"{path.name}:{entry} ({stages[entry]}): {len(words) * 4} bytes")
+                if path.name == "hw.wgsl" and stages[entry] == "frag":
+                    words = compile_program(naga, uam, src_path, src_text, entry, stages[entry], tmp, texel=True)
+                    if words:
+                        programs.append((entry + "_texel", stages[entry], words))
+                        print(f"{path.name}:{entry}_texel: {len(words) * 4} bytes")
             for entry in sorted(stages):
                 if entry not in WANTED[path.name]:
                     print(f"{path.name}:{entry} ({stages[entry]}): not compiled"
