@@ -910,3 +910,7 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   files that never run). USE also gets `-fprofile-correction`, so torn counters no longer drop a file's profile (`vif.cpp`).
   Recording build (no LTO, counters on), Tekken 4 Arena, tile start, 1785/921.6/1600: 52.2 fps median over 20 s, cores 0xf
   (45.9 was the best earlier figure, from hbmenu with cores 0x7).
+- 2026-12-23 ~19:20 (canary 3 of the day): git clean at `e04e246`, zero `games/*/gen/*.cpp` edits, no blobs. Active: plan step 1.5,
+  Tekken Tag's fresh PGO+LTO build against the card build (13 Dec, no PGO). Fire temple, tile start, cores 0xf, 1785/921.6/1600, 1x,
+  A-B-B so far: card 56.8 fps median, new build 54.7 / 54.7 (20 s each, screenshots same picture): the new build is SLOWER, cause open.
+  Both limited by the drawing thread. Not installed. Next: (1) drawing-thread samples of both builds, (2) slots 4 against 16, (3) factory.

@@ -3621,12 +3621,16 @@ void hw_touch(const Range &r, bool write, std::uint8_t planes = 3u, const PreOp 
         }
         const std::uint8_t cp = h.written_planes;
         const std::uint8_t zp = psm_planes(h.zpsm);
-        const bool c_drawn = h.dirty && (cp & planes) &&
-                             (read_pages && !write ? page_mask_rect(h.fbp, h.fbw, h.fpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(*read_pages)
-                                                   : region(h.fbp, h.fbw, h.fpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(r.lo, r.hi));
-        const bool z_drawn = h.zdirty && (zp & planes) &&
-                             (read_pages && !write ? page_mask_rect(h.zbp, h.fbw, h.zpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(*read_pages)
-                                                   : region(h.zbp, h.fbw, h.zpsm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(r.lo, r.hi));
+        const auto drawn = [&](std::uint32_t bp, std::uint32_t psm) {
+            const Range box = region(bp, h.fbw, psm, h.dx0, h.dy0, h.dx1, h.dy1);
+            const bool near = box.overlaps(r.lo, r.hi);
+            if (!read_pages || write) return near;
+            // The page map only when the ranges meet: it takes a loop over the whole box. Past the end of video memory the map wraps
+            // around and the range does not, so there the map alone decides.
+            return (near || box.hi > (4u << 20) || r.hi > (4u << 20)) && page_mask_rect(bp, h.fbw, psm, h.dx0, h.dy0, h.dx1, h.dy1).overlaps(*read_pages);
+        };
+        const bool c_drawn = h.dirty && (cp & planes) && drawn(h.fbp, h.fpsm);
+        const bool z_drawn = h.zdirty && (zp & planes) && drawn(h.zbp, h.zpsm);
         if (c_drawn || z_drawn) {
             static const unsigned long long tl = std::getenv("PS2_GS_HW_LOG") ? std::strtoull(std::getenv("PS2_GS_HW_LOG"), nullptr, 10) : 0ull;
             if (tl && frame_count() >= tl && frame_count() < tl + 3)
@@ -3920,6 +3924,18 @@ void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1,
     }
 }
 
+// Whether a texture at tbp0 can lie inside a kept image: everything a match needs that does not depend on the shapes.
+bool hw_rt_candidate(const HwImages &src, std::uint32_t tbp0, std::uint32_t tpsm, bool keep24) {
+    if (!src.valid || src.stale || src.masked) return false;
+    if (!(src.fpsm == 0u || (src.fpsm == 1u && keep24))) return false;
+    const bool fmt_ok = ((tpsm == 0x00u || tpsm == 0x1Bu) && src.fpsm == 0u) ||
+                        (tpsm == 0x01u && (src.fpsm == 0u || src.fpsm == 1u));
+    if (!fmt_ok) return false;
+    if (tbp0 < src.fbp || ((tbp0 - src.fbp) % 32u) != 0u) return false;
+    const std::uint32_t first_row = (tbp0 - src.fbp) / 32u / std::max<std::uint32_t>(1u, src.fbw);
+    return static_cast<int>(first_row * 32u) <= src.ry1;
+}
+
 int hw_find_rt_slot(const Batch &b, int &rx0_out, int &ry0_out, int &rx1_out, int &ry1_out) {
     static const bool rt_on = os::env("PS2_GS_HW_RT") != "0";
     if (!rt_on) return -1;
@@ -3927,6 +3943,23 @@ int hw_find_rt_slot(const Batch &b, int &rx0_out, int &ry0_out, int &rx1_out, in
     if (!n_setups) return -1;
     static const bool keep24 = os::env_on("PS2_GS_HW_KEEP24");
     const int split_mode = hw_split_mode();
+    // The questions that only need the setups come first: the texture box below reads every shape's 112-byte record, a cache miss each,
+    // and nearly every batch fails here.
+    for (std::size_t si = 0; si < n_setups; ++si) {
+        const std::uint32_t *s = b.setups.data() + si * kSetupWords;
+        if (!(s[0] & 2u)) return -1;
+        const std::uint32_t afail = (s[7] >> 4) & 3u;
+        const bool tested = (s[0] & 64u) && (s[7] & 7u) != 1u;
+        const bool zwritten = (s[0] & 512u) && !(s[0] & 32u);
+        const bool greater = (s[0] & 512u) && ((s[7] >> 8) & 3u) == 3u;
+        const bool split = g_dual_source && (split_mode == 2 || (split_mode == 1 && greater)) && tested &&
+                           ((afail == 1u && zwritten) || (afail == 2u && zwritten) || afail == 3u);
+        const bool can_discard = tested && (afail == 0u || afail == 2u);
+        if (split || can_discard) return -1;
+        bool candidate = false;
+        for (int i = 0; i < g_hw_slots && !candidate; ++i) candidate = hw_rt_candidate(g_hw_slot[i], s[12], s[14], keep24);
+        if (!candidate) return -1;
+    }
     // Precompute UV bounding box if all prims are triangles or sprites (for tightening large tw/th like 1024)
     bool all_sprites = !b.prims.empty();
     float suv_x0 = 1e9f, suv_y0 = 1e9f, suv_x1 = -1e9f, suv_y1 = -1e9f;
@@ -3985,15 +4018,6 @@ int hw_find_rt_slot(const Batch &b, int &rx0_out, int &ry0_out, int &rx1_out, in
     int found = -1;
     for (std::size_t si = 0; si < n_setups; ++si) {
         const std::uint32_t *s = b.setups.data() + si * kSetupWords;
-        if (!(s[0] & 2u)) return -1;
-        const std::uint32_t afail = (s[7] >> 4) & 3u;
-        const bool tested = (s[0] & 64u) && (s[7] & 7u) != 1u;
-        const bool zwritten = (s[0] & 512u) && !(s[0] & 32u);
-        const bool greater = (s[0] & 512u) && ((s[7] >> 8) & 3u) == 3u;
-        const bool split = g_dual_source && (split_mode == 2 || (split_mode == 1 && greater)) && tested &&
-                           ((afail == 1u && zwritten) || (afail == 2u && zwritten) || afail == 3u);
-        const bool can_discard = tested && (afail == 0u || afail == 2u);
-        if (split || can_discard) return -1;
         const std::uint32_t tbp0 = s[12], tbw = s[13], tpsm = s[14];
         const std::uint32_t tw = s[15] & 0xFFu, th = s[15] >> 8;
         const std::uint32_t wm_u = (s[7] >> 24) & 3u, wm_v = (s[7] >> 26) & 3u;
@@ -4036,12 +4060,7 @@ int hw_find_rt_slot(const Batch &b, int &rx0_out, int &ry0_out, int &rx1_out, in
         int mx0 = 0, my0 = 0, mx1 = -1, my1 = -1;
         for (int i = 0; i < g_hw_slots; ++i) {
             const HwImages &src = g_hw_slot[i];
-            if (!src.valid || src.stale || src.masked) continue;
-            if (!(src.fpsm == 0u || (src.fpsm == 1u && keep24))) continue;
-            const bool fmt_ok = ((tpsm == 0x00u || tpsm == 0x1Bu) && src.fpsm == 0u) ||
-                                (tpsm == 0x01u && (src.fpsm == 0u || src.fpsm == 1u));
-            if (!fmt_ok) continue;
-            if (tbp0 < src.fbp || ((tbp0 - src.fbp) % 32u) != 0u) continue;
+            if (!hw_rt_candidate(src, tbp0, tpsm, keep24)) continue;
             const std::uint32_t delta_pages = (tbp0 - src.fbp) / 32u;
             const std::uint32_t src_bw = std::max<std::uint32_t>(1u, src.fbw);
             const std::uint32_t t_bw = std::max<std::uint32_t>(1u, tbw);
