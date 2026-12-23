@@ -32,6 +32,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# Only the patched uam: the one devkitPro installs does not wait for the multiply-add of its integer division, and programs that
+# divide (upload, copy_read, copy_write, snapshot, hw_fs_rt_*) then stop the console's GPU. So no search of PATH or devkitPro's folder.
+PATCHED_UAM = ROOT.parent / "uam" / "build" / "uam.exe"
 DEKO_DIR = ROOT / "runtime" / "src" / "gs" / "gpu" / "deko"
 SHADERS = [ROOT / "runtime" / "src" / "gs" / "gpu" / "hw.wgsl", ROOT / "runtime" / "src" / "gs" / "gpu" / "gs.wgsl",
            ROOT / "runtime" / "src" / "gs" / "gpu" / "blit.wgsl",
@@ -228,10 +231,12 @@ def decode_dksh_meta(words: list[int]) -> tuple[int, int, bool]:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--naga", default=os.environ.get("NAGA", "naga"), help="the naga program (naga-cli)")
-    parser.add_argument("--uam", default=os.environ.get("UAM", "uam"), help="the uam program (deko3d's shader compiler)")
+    parser.add_argument("--uam", default=os.environ.get("UAM", str(PATCHED_UAM)), help="the patched uam program (see PATCHED_UAM)")
     args = parser.parse_args()
     naga = shutil.which(args.naga) or resolve_tool("naga", "NAGA", (r"C:\Users\schim\.cargo\bin\naga.exe",))
-    uam = shutil.which(args.uam) or resolve_tool("uam", "UAM", (r"C:\devkitPro\tools\bin\uam.exe", "/opt/devkitpro/tools/bin/uam"))
+    uam = args.uam
+    if not Path(uam).is_file():
+        sys.exit(f"no patched uam at {uam}: build it (patch.py and patch_fma.py) or name it with --uam; devkitPro's will not do")
 
     programs = []  # (name, stage, words)
     hashes = []

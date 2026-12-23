@@ -170,7 +170,7 @@ void Gpu::submit(bool wait_for_it) {
     dkQueueSubmitCommands(m_queue, dkCmdBufFinishList(m_commands));
     dkQueueFlush(m_queue);
     m_pending = true;
-    if (dkQueueIsInErrorState(m_queue)) std::fprintf(stderr, "[deko] the queue is in an error state after submitting\n");
+    if (dkQueueIsInErrorState(m_queue)) { std::fprintf(stderr, "[deko] the queue is in an error state after submitting\n"); std::fflush(stderr); }  // the next submission aborts
     // PS2_DEKO_SYNC=1: the processor waits out every submission, to tell a fault caused by reusing memory too early from others.
     static const bool sync = std::getenv("PS2_DEKO_SYNC") && std::getenv("PS2_DEKO_SYNC")[0] == '1';
     if (wait_for_it || sync) wait();
@@ -193,6 +193,7 @@ void Gpu::wait() {
         static bool reported = false;
         if (!reported) {
             std::fprintf(stderr, "[deko] submission #%u ENTERED ERROR STATE\n", waits);
+            std::fflush(stderr);  // the next submission aborts the program, and the log is written only four times a second
             reported = true;
         }
     }

@@ -10,6 +10,8 @@ invariant), and verifies dksh_manifest.hpp matches dksh_table.cpp.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import shutil
 import sys
@@ -25,9 +27,7 @@ def main() -> int:
     naga = shutil.which("naga") or wgsl_dksh.resolve_tool(
         "naga", "NAGA", (r"C:\Users\schim\.cargo\bin\naga.exe",)
     )
-    uam = shutil.which("uam") or wgsl_dksh.resolve_tool(
-        "uam", "UAM", (r"C:\devkitPro\tools\bin\uam.exe", "/opt/devkitpro/tools/bin/uam")
-    )
+    uam = os.environ.get("UAM", str(wgsl_dksh.PATCHED_UAM))
     if not Path(naga).is_file() and not shutil.which(naga):
         print(f"FAIL: naga not found ({naga})")
         return 1
@@ -35,8 +35,15 @@ def main() -> int:
         print(f"FAIL: uam not found ({uam})")
         return 1
 
+    manifest_path = REPO_ROOT / "runtime" / "src" / "gs" / "gpu" / "deko" / "dksh_manifest.hpp"
+    if not manifest_path.is_file():
+        print(f"FAIL: missing {manifest_path}")
+        return 1
+    in_table = dict(re.findall(r'\{\s*"([^"]+)"\s*,.*?"([0-9a-f]{64})"\}', manifest_path.read_text(encoding="utf-8")))
+
     compiled = 0
     hw_spills = 0
+    stale = []
     with tempfile.TemporaryDirectory(prefix="test_uam_") as tmp:
         for path in wgsl_dksh.SHADERS:
             text = path.read_text(encoding="utf-8")
@@ -61,16 +68,13 @@ def main() -> int:
                 if entry.startswith("hw_") and stages[entry] in ("vert", "frag") and scratch > 0:
                     print(f"FAIL: {entry} spilled {scratch}B local scratch")
                     hw_spills += 1
+                if in_table.get(entry) != hashlib.sha256(b"".join(w.to_bytes(4, "little") for w in words)).hexdigest():
+                    stale.append(entry)
                 compiled += 1
 
-    manifest_path = REPO_ROOT / "runtime" / "src" / "gs" / "gpu" / "deko" / "dksh_manifest.hpp"
-    if not manifest_path.is_file():
-        print(f"FAIL: missing {manifest_path}")
-        return 1
-    manifest_text = manifest_path.read_text(encoding="utf-8")
-    manifest_entries = re.findall(r'\{\s*"([^"]+)"\s*,', manifest_text)
-    if len(manifest_entries) != compiled:
-        print(f"FAIL: manifest count {len(manifest_entries)} != compiled {compiled}")
+    if stale or len(in_table) != compiled:
+        print(f"FAIL: the table does not hold what this compiler makes of the sources ({len(in_table)} entries, {compiled} compiled): "
+              f"{', '.join(stale)}. Run scripts/wgsl_dksh.py")
         return 1
 
     print(f"test_uam_compile: PASS ({compiled} .dksh shaders compiled, {hw_spills} hw_* spills, manifest synced)")
