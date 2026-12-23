@@ -12,7 +12,7 @@ Subcommands:
   shot <local.jpg>            screenshot over HTTP (port 4150).
   bench <scene> <build>...    runs a scene of switch_scenes.json on the console, each build twice in the order A B B A (one build:
                               once), and prints fps, frame ms and GPU ms of every run. A build is a .nro path (or 'card': the one
-                              on the card), with switches after commas: a.nro,PS2_DEKO_TIME=2,PS2_LAZY_CLUT= (empty: leave out).
+                              on the card), with switches after commas: a.nro,PS2_DEKO_TIME=2,PS2_LAZY_CLUT=0 (empty: leave out, the build's default applies). --once: each build once, to find a fault.
                               The game's tile must be the first one of the home menu, no program running. The card's .nro and
                               launch.txt are put back at the end. Compare runs of one call only: the console drifts with heat.
 
@@ -215,7 +215,7 @@ def summary(text: str, last: int) -> dict:
             "cores": (re.search(r"\[cores\].*?(0x\w+)", text) or [None, "?"])[1]}
 
 
-def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int) -> bool:
+def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int, once: bool) -> bool:
     cfg = json.loads((Path(__file__).parent / "switch_scenes.json").read_text(encoding="utf-8"))
     scene = cfg["scenes"][scene_name]
     game = cfg["games"][scene["game"]]
@@ -242,7 +242,7 @@ def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int) -> 
         variants.append({"tag": chr(65 + i), "sha": sha, "launch": text, "spec": spec, "runs": []})
     pull(f"{home}/launch.txt", out / "launch_card.txt")
     current = card  # the build the tile starts now; the others wait in the bench folder under their hash
-    order = variants if len(variants) == 1 else variants + variants[::-1]
+    order = variants if once or len(variants) == 1 else variants + variants[::-1]
     try:
         for n, v in enumerate(order):
             if v["sha"] != current:
@@ -256,13 +256,20 @@ def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int) -> 
             tap("A")
             time.sleep(seconds or scene["seconds"])
             shot(out / f"{name}.jpg")
-            tap("HOME", wait=2.0)
-            tap("X", wait=1.2)
-            tap("A", wait=5.0)
-            pull(f"{home}/ps2run.log", out / f"{name}.log")
+            try:  # a running program keeps its log to itself: if it can be read now, the program has stopped
+                pull(f"{home}/ps2run.log", out / f"{name}.log")
+                crashed = True
+                tap("A", wait=4.0)  # the "closed because of an error" message
+            except ftplib.error_temp:
+                crashed = False
+                tap("HOME", wait=2.0)
+                tap("X", wait=1.2)
+                tap("A", wait=5.0)
+                pull(f"{home}/ps2run.log", out / f"{name}.log")
             r = summary((out / f"{name}.log").read_text(encoding="utf-8", errors="replace"), last)
+            r["crashed"] = crashed
             v["runs"].append(r)
-            print(f"  {name}: {r['fps']:.1f} fps (min {r['min']:.1f}, {r['n']} s), GPU list {r['gpu']:.2f} ms, cores {r['cores']}", flush=True)
+            print(f"  {name}: {r['fps']:.1f} fps (min {r['min']:.1f}, {r['n']} s), GPU list {r['gpu']:.2f} ms, cores {r['cores']}" + (", CRASHED" if crashed else ""), flush=True)
     finally:
         if current != card:
             rename(active, f"{store}/{current[:12]}.nro")
@@ -278,7 +285,7 @@ def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int) -> 
                 passes[k] = passes.get(k, 0.0) + ms / len(v["runs"])
         for k, ms in sorted(passes.items(), key=lambda x: -x[1])[:10]:
             print(f"      {ms:6.2f} ms  {k}")
-    return all(r["n"] >= last // 2 for v in variants for r in v["runs"])
+    return all(not r["crashed"] and r["n"] >= last // 2 for v in variants for r in v["runs"])
 
 
 def main():
@@ -291,7 +298,7 @@ def main():
     s = sub.add_parser("pull"); s.add_argument("remote"); s.add_argument("local")
     s = sub.add_parser("shot"); s.add_argument("local")
     f = sub.add_parser("flip"); f.add_argument("reference"); f.add_argument("test")
-    s = sub.add_parser("bench"); s.add_argument("scene"); s.add_argument("builds", nargs="+"); s.add_argument("--out", default="bench-out"); s.add_argument("--last", type=int, default=20); s.add_argument("--seconds", type=int, default=0)
+    s = sub.add_parser("bench"); s.add_argument("scene"); s.add_argument("builds", nargs="+"); s.add_argument("--out", default="bench-out"); s.add_argument("--last", type=int, default=20); s.add_argument("--seconds", type=int, default=0); s.add_argument("--once", action="store_true")
     a = p.parse_args()
     ok = True
     if a.cmd == "start-check":
@@ -307,7 +314,7 @@ def main():
     elif a.cmd == "shot":
         ok = shot(Path(a.local))
     elif a.cmd == "bench":
-        ok = bench(a.scene, a.builds, Path(a.out), a.last, a.seconds)
+        ok = bench(a.scene, a.builds, Path(a.out), a.last, a.seconds, a.once)
     elif a.cmd == "flip":
         ok = flip(Path(a.reference), Path(a.test))
     sys.exit(0 if ok else 1)
