@@ -947,3 +947,8 @@ units, float cause bits. Switch only: clang builtins for GCC, IOP live compiler 
   upstream `9cd5c98` (v0.1.0, 355 commits) not committed yet; zero `games/*/gen/*.cpp` edits, no blobs, clean-room audit passes. All 28
   conflicts resolved, tools + runtime + all four games build on PC, 119 test programs pass. Hypothesis: merge is sound on PC; Switch build
   running. Next: (1) Switch build + `_start`, (2) PC pictures again after the fixes, (3) console A-B-A against the last PGO build.
+- 2026-12-24 ~00:31 (canary 6): git: merge `b13cbd6` + bench scenes `6c0f586`, zero `games/*/gen/*.cpp` edits, no blobs. All four merged games
+  link for the Switch, `_start` 0. First console run of the merge (Tekken Tag factory state, plain build, cores 0xf, 1785/921.6/1600, 1x,
+  20 s): 41.2 fps, GPU list 24.07 ms, picture right, no faults. Before the merge (PGO + LTO): 41.6 / 23.82; GPU-limited, so this scene
+  says little about the CPU side. Running: profile recording (temple + factory states). Next: USE + LTO build, A-B-B-A at temple and
+  factory against `ttt_up2.nro`, then the Tekken 5 gate.
