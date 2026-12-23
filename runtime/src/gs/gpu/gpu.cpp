@@ -4365,6 +4365,9 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         const int sx0 = std::max(h.sx0, h.rx0), sy0 = std::max(h.sy0, h.ry0);
         const int sx1 = std::min(h.sx1, h.rx1), sy1 = std::min(h.sy1, h.ry1);
         if (sx0 <= sx1 && sy0 <= sy1) {
+            // The newer picture may still be only in another pair: Tekken 5 softens the lower half of frame 0 through a frame of its own
+            // (2240) and then draws into frame 0 again. Without this the reload took the unsoftened half from memory.
+            hw_touch(region(h.fbp, h.fbw, h.fpsm, sx0, sy0, sx1, sy1), false);
             const std::uint32_t stale_param = push_params({h.fbp, h.fbw, h.fpsm, h.zbp, h.zpsm, static_cast<std::uint32_t>(sx0) | (static_cast<std::uint32_t>(sy0) << 16),
                                                            static_cast<std::uint32_t>(sx1) | (static_cast<std::uint32_t>(sy1) << 16), z_max(h.zpsm), h.fbmsk, 0u});
             Command fill{kRaster, static_cast<std::uint32_t>(sx1 - sx0 + 8) / 8, static_cast<std::uint32_t>(sy1 - sy0 + 8) / 8, stale_param};
@@ -4388,6 +4391,7 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
         const int zx0 = std::max(h.zs0, h.rx0), zy0 = std::max(h.zy0, h.ry0);
         const int zx1 = std::min(h.zs1, h.rx1), zy1 = std::min(h.zy1, h.ry1);
         if (zx0 <= zx1 && zy0 <= zy1) {
+            hw_touch(region(h.zbp, h.fbw, h.zpsm, zx0, zy0, zx1, zy1), false);
             pass_load = push_params({h.fbp, h.fbw, h.fpsm, h.zbp, h.zpsm, static_cast<std::uint32_t>(zx0) | (static_cast<std::uint32_t>(zy0) << 16),
                                      static_cast<std::uint32_t>(zx1) | (static_cast<std::uint32_t>(zy1) << 16), z_max(h.zpsm), h.fbmsk, 0u});
             load_z = true;
