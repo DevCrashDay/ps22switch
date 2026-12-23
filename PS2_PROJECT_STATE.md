@@ -881,3 +881,15 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   - Added [`tools/scan_iso_programs.py`](tools/scan_iso_programs.py) implementing clean-room ISO-9660 scanning for VIF1 `MPG` (`0x4A`) microcode chains, `MSCAL`/`MSCALF` (`0x14`/`0x15`) + `E`-bit/branch-boundary entry discovery, exact `reachable()` + `program_key_moved()` hashing (`139/139` unit-verified against `games/GodOfWar2/vu1/*.bin`), and static IOP `.IRX` ELF metadata extraction (`iop.txt`, HLE modules excluded).
   - **GoW2 `disc.iso` verification:** Scanned 14 ISO files in **`19.69s`** (`< 30s` gate), achieved **`138/139` (`99.3%`)** recall vs. `games/GodOfWar2/vu1.txt`, extracted `9` custom `.IRX` modules (`SMPD.IRX`, `989NOMID.IRX`, `DBCMAN.IRX`, `DS1O_S1.IRX`, `DS2U_D.IRX`, `LIBSD.IRX`, `MC2_D.IRX`, `MC2_S1.IRX`, `SIO2D.IRX`; excluded `SIO2MAN.IRX`), and `vurecomp.exe` compiled the scanned output with **`0` errors** (`14,713` VU programs, `571` jump targets).
   - Wired `--scan-iso` into [`scripts/port.sh`](scripts/port.sh) (`bash -n` PASS). Clean-room audit: zero game bytes committed.
+- 2026-12-23 (canary, fps plan step 1; plan approved by the user): git verified, zero `games/*/gen/*.cpp` edits, no blobs.
+  JIT WIP committed off by default (`6b6c19d`). **Upload bug found and fixed:** `PS2_GPU_UPLOAD_BLOCKS_HW=1` sent upload
+  mode 2 with 16-word records while `gs.wgsl` knows only mode 1, so nearly every texture was missing (reproduced on the PC, 6 of 6
+  frames wrong). Mode 2 removed; squares (mode 1) were on by default on the Switch already. Renderer switches now read `0` as off
+  (`os::env_on`; `PS2_GS_HW_STATS=0` used to turn statistics on), and the proven ones are Switch defaults (`host/main.cpp`).
+  PC check, Tekken Tag Practice factory, frames 300-1800: 6/6 byte-identical with the old build, flag on and new defaults.
+  Tekken 4, Tekken 5 and God of War II not checked yet. `switch_bench.py bench` + `switch_scenes.json` added (A B B A runs).
+  **Card findings:** Tekken Tag's home tile starts `Tekken-Tag-Tournament.nro`, which was missing (added; same bytes as its
+  `ps2run.nro`); from the tile the core mask is `0xf`. God of War II's card build was the 14 Dec JIT test build
+  (`a5360051...`), replaced by the LTO+PGO one (`5987962d...`). Tekken 4's card build is `-O2` without `PS2_NOPIC`.
+  Baseline, old card build, tile start, 1785/921.6/1600: Tekken Tag stone temple 53.8 fps median (20 s).
+  Next: record Tekken Tag / Tekken 4 / Tekken 5 profiles, LTO+PGO builds, slots and decode-keep 4 against 16.

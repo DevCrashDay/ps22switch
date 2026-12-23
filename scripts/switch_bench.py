@@ -10,6 +10,11 @@ Subcommands:
                               unless --no-verify. Remote dir is an sdmc:/ path without the scheme.
   pull <remote> <local>       FTP download from the Switch.
   shot <local.jpg>            screenshot over HTTP (port 4150).
+  bench <scene> <build>...    runs a scene of switch_scenes.json on the console, each build twice in the order A B B A (one build:
+                              once), and prints fps, frame ms and GPU ms of every run. A build is a .nro path (or 'card': the one
+                              on the card), with switches after commas: a.nro,PS2_DEKO_TIME=2,PS2_LAZY_CLUT= (empty: leave out).
+                              The game's tile must be the first one of the home menu, no program running. The card's .nro and
+                              launch.txt are put back at the end. Compare runs of one call only: the console drifts with heat.
 
 Connection defaults: 192.168.8.221 (FTP 5000, MCP/screenshot 4150); override with PS2_SWITCH_IP.
 """
@@ -22,6 +27,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import time
 import urllib.request
 from ftplib import FTP
 from pathlib import Path
@@ -67,6 +73,9 @@ def start_check(elf: Path) -> bool:
 
 
 WAITS = re.compile(r"\[waits\] ([\d.]+) frames/s.*?rendering (\d+) ms")
+WAIT_STATS = re.compile(r"\[wait-stats\] f\d+ ([\d.]+) frames/s")  # PS2_WAIT_STATS=1; no rendering time, but works with the submit thread on
+GPU_LIST = re.compile(r"\[gputime\] per submission over \d+: whole list ([\d.]+) ms.*?lists start ([\d.]+) ms apart")
+GPU_PASS = re.compile(r"\[gputime\]   (.+?)\s+([\d.]+) ms,\s+([\d.]+) passes")
 
 
 def pct(sorted_vals, q):
@@ -97,11 +106,11 @@ def parse_log(path: Path, last: int) -> bool:
               f" | avg fps={1000.0 / statistics.mean(s):.1f}")
         return True
     text = path.read_text(encoding="utf-8", errors="replace")
-    rows = [(float(f), int(r)) for f, r in WAITS.findall(text)]
+    rows = [(float(f), int(r)) for f, r in WAITS.findall(text)] or [(float(f), 0) for f in WAIT_STATS.findall(text)]
     if last and len(rows) > last:
         rows = rows[-last:]
     if not rows:
-        print(f"{path.name}: no [waits] samples")
+        print(f"{path.name}: no [waits] or [wait-stats] samples")
         return False
     fps = sorted(f for f, _ in rows)
     frame_ms = sorted(1000.0 / f for f, _ in rows)
@@ -136,6 +145,10 @@ def remote_to_ftp(remote: str) -> str:
     return remote[len("sdmc:/"):].lstrip("/") if remote.startswith("sdmc:/") else remote.lstrip("/")
 
 
+def remote_hash(remote: str) -> str:
+    return json.loads(mcp_call("hash_file", {"path": "/" + remote_to_ftp(remote)}))["hash"]
+
+
 def push(local: Path, remote_dir: str, verify: bool, remote_name: str = "") -> bool:
     import io
     data = local.read_bytes()
@@ -146,7 +159,7 @@ def push(local: Path, remote_dir: str, verify: bool, remote_name: str = "") -> b
     if not verify:
         return True
     want = hashlib.sha256(data).hexdigest()
-    got = json.loads(mcp_call("hash_file", {"path": remote}))["hash"]
+    got = remote_hash(remote)
     ok = got.lower() == want.lower()
     print(f"{'OK  ' if ok else 'FAIL'} sha256 {local.name}: {got}")
     return ok
@@ -182,6 +195,92 @@ def flip(reference: Path, test: Path) -> bool:
     return True
 
 
+def tap(*buttons, wait=0.0):
+    for b in buttons:
+        mcp_call("tap_buttons", {"buttons": [b], "durationMs": 120})
+        time.sleep(wait)
+
+
+def summary(text: str, last: int) -> dict:
+    """Median fps of the last seconds, and the GPU's time per list and per pass in the last third of the [gputime] reports."""
+    fps = [float(f) for f, _ in WAITS.findall(text)] or [float(f) for f in WAIT_STATS.findall(text)]
+    fps = fps[-last - 1:-1]  # the last second is cut short by closing the program
+    lists = [(float(a), float(b)) for a, b in GPU_LIST.findall(text)]
+    tail = max(1, len(lists) // 3)
+    passes = {}
+    for name, ms, n in GPU_PASS.findall(text[[m.start() for m in GPU_LIST.finditer(text)][-tail]:]) if lists else []:
+        passes[name] = passes.get(name, 0.0) + float(ms) / tail
+    return {"fps": statistics.median(fps) if fps else float("nan"), "min": min(fps, default=float("nan")), "n": len(fps),
+            "gpu": statistics.median(a for a, _ in lists[-tail:]) if lists else float("nan"), "passes": passes,
+            "cores": (re.search(r"\[cores\].*?(0x\w+)", text) or [None, "?"])[1]}
+
+
+def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int) -> bool:
+    cfg = json.loads((Path(__file__).parent / "switch_scenes.json").read_text(encoding="utf-8"))
+    scene = cfg["scenes"][scene_name]
+    game = cfg["games"][scene["game"]]
+    home, store = f"/switch/ps22switch/{game['dir']}", "/switch/ps22switch/bench"
+    active = f"{home}/{game['nro']}"
+    out.mkdir(parents=True, exist_ok=True)
+
+    def rename(a, b):
+        with ftp_connect() as ftp:
+            ftp.rename(remote_to_ftp(a), remote_to_ftp(b))
+
+    variants, card = [], remote_hash(active)
+    on_card = {e["name"] for e in json.loads(mcp_call("list_directory", {"path": store}))["entries"]}
+    for i, spec in enumerate(builds):
+        nro, *switches = spec.split(",")
+        sha = card if nro == "card" else hashlib.sha256(Path(nro).read_bytes()).hexdigest()
+        if sha != card and f"{sha[:12]}.nro" not in on_card:
+            if not push(Path(nro), store, True, f"{sha[:12]}.nro"):
+                return False
+            on_card.add(f"{sha[:12]}.nro")
+        env = {**cfg["env"], **scene.get("env", {}), **dict(x.split("=", 1) for x in switches)}
+        press = [a for p in scene["press"].split() for a in ("--press", p)]
+        text = "\n".join(game["args"] + [f"{k}={v}" for k, v in env.items() if v != ""] + press) + "\n"
+        variants.append({"tag": chr(65 + i), "sha": sha, "launch": text, "spec": spec, "runs": []})
+    pull(f"{home}/launch.txt", out / "launch_card.txt")
+    current = card  # the build the tile starts now; the others wait in the bench folder under their hash
+    order = variants if len(variants) == 1 else variants + variants[::-1]
+    try:
+        for n, v in enumerate(order):
+            if v["sha"] != current:
+                rename(active, f"{store}/{current[:12]}.nro")
+                rename(f"{store}/{v['sha'][:12]}.nro", active)
+                current = v["sha"]
+            name = f"{scene_name}_{n}{v['tag']}"
+            (out / f"{name}.launch.txt").write_text(v["launch"], encoding="utf-8", newline="\n")
+            if not push(out / f"{name}.launch.txt", home, True, "launch.txt"):
+                return False
+            tap("A")
+            time.sleep(seconds or scene["seconds"])
+            shot(out / f"{name}.jpg")
+            tap("HOME", wait=2.0)
+            tap("X", wait=1.2)
+            tap("A", wait=5.0)
+            pull(f"{home}/ps2run.log", out / f"{name}.log")
+            r = summary((out / f"{name}.log").read_text(encoding="utf-8", errors="replace"), last)
+            v["runs"].append(r)
+            print(f"  {name}: {r['fps']:.1f} fps (min {r['min']:.1f}, {r['n']} s), GPU list {r['gpu']:.2f} ms, cores {r['cores']}", flush=True)
+    finally:
+        if current != card:
+            rename(active, f"{store}/{current[:12]}.nro")
+            rename(f"{store}/{card[:12]}.nro", active)
+        push(out / "launch_card.txt", home, True, "launch.txt")
+    print(f"{scene_name} ({scene['picture']}): look at {out}/{scene_name}_*.jpg before believing these")
+    for v in variants:
+        print(f"  {v['tag']} {v['spec']}: " + " / ".join(f"{r['fps']:.1f}" for r in v["runs"]) + " fps, GPU "
+              + " / ".join(f"{r['gpu']:.2f}" for r in v["runs"]) + " ms")
+        passes = {}
+        for r in v["runs"]:
+            for k, ms in r["passes"].items():
+                passes[k] = passes.get(k, 0.0) + ms / len(v["runs"])
+        for k, ms in sorted(passes.items(), key=lambda x: -x[1])[:10]:
+            print(f"      {ms:6.2f} ms  {k}")
+    return all(r["n"] >= last // 2 for v in variants for r in v["runs"])
+
+
 def main():
     p = argparse.ArgumentParser(description="ps22switch Switch bench helper (sys-autopilot)")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -192,6 +291,7 @@ def main():
     s = sub.add_parser("pull"); s.add_argument("remote"); s.add_argument("local")
     s = sub.add_parser("shot"); s.add_argument("local")
     f = sub.add_parser("flip"); f.add_argument("reference"); f.add_argument("test")
+    s = sub.add_parser("bench"); s.add_argument("scene"); s.add_argument("builds", nargs="+"); s.add_argument("--out", default="bench-out"); s.add_argument("--last", type=int, default=20); s.add_argument("--seconds", type=int, default=0)
     a = p.parse_args()
     ok = True
     if a.cmd == "start-check":
@@ -206,6 +306,8 @@ def main():
         ok = pull(a.remote, Path(a.local))
     elif a.cmd == "shot":
         ok = shot(Path(a.local))
+    elif a.cmd == "bench":
+        ok = bench(a.scene, a.builds, Path(a.out), a.last, a.seconds)
     elif a.cmd == "flip":
         ok = flip(Path(a.reference), Path(a.test))
     sys.exit(0 if ok else 1)
