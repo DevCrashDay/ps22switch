@@ -893,3 +893,20 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   (`a5360051...`), replaced by the LTO+PGO one (`5987962d...`). Tekken 4's card build is `-O2` without `PS2_NOPIC`.
   Baseline, old card build, tile start, 1785/921.6/1600: Tekken Tag stone temple 53.8 fps median (20 s).
   Next: record Tekken Tag / Tekken 4 / Tekken 5 profiles, LTO+PGO builds, slots and decode-keep 4 against 16.
+- 2026-12-23 ~19:10 (canary 2, fps plan step 1): git verified, zero `games/*/gen/*.cpp` edits, no blobs.
+  **GPU crash 2359-0001 explained:** six shaders of the table had been built with devkitPro's stock `uam` since `26a62ec` (13 Dec);
+  only the patched `D:/ps2/uam/build/uam.exe` may build it (`fa333ba`: the script refuses the other, `test_uam_compile.py` compares
+  bytes). The card builds of Tekken 4, Tekken 5 (13 Dec) and God of War II (14 Dec) still carry the bad table until rebuilt.
+  **Picture fault in Tekken 5 since 13 Dec evening, fixed:** the lower half of every fight picture came from the frame before its
+  softening pass. A kept image reloads its outdated part from video memory, but the newer half was still in another kept image
+  (frame 2240 lies inside frame 0); direct render-target sampling (`6a8ade9`) made the old copy visible. Now the reload writes such
+  images back first (`hw_emit`, `hw_touch` before the partial colour and depth reload). PC, 13 pictures up to frame 3900: identical to
+  the build of 13 Dec 00:14; before the fix 9 of 13 differed.
+  **PC checks need the shared runtime rebuilt:** `build/native-*` except native-ttt/native-t4 link
+  `build/runtime-native-3852901666/libps2runtime.a`; building only the game leaves the old runtime in it
+  (`ninja -C build/runtime-native-3852901666 ps2runtime` first, `D:/ps2/t5_pc_rebuild.sh <build>`).
+  **PGO:** profiles were looked for in the stage folder itself since `cc261a4`, `pgo_stage_gcda.py` put them under `D~/...`, so a USE
+  build silently had none (only `-Wmissing-profile`). Fixed; `D:/ps2/pgo_build.sh` now fails when 30 or more are missing (11 are of
+  files that never run). USE also gets `-fprofile-correction`, so torn counters no longer drop a file's profile (`vif.cpp`).
+  Recording build (no LTO, counters on), Tekken 4 Arena, tile start, 1785/921.6/1600: 52.2 fps median over 20 s, cores 0xf
+  (45.9 was the best earlier figure, from hbmenu with cores 0x7).

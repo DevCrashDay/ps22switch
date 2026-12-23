@@ -19,6 +19,7 @@ Subcommands:
 Connection defaults: 192.168.8.221 (FTP 5000, MCP/screenshot 4150); override with PS2_SWITCH_IP.
 """
 import argparse
+import ftplib
 import hashlib
 import json
 import os

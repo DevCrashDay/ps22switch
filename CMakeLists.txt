@@ -184,12 +184,13 @@ if(PS2_PIN)
 endif()
 # Phase 1 (4.2): GCC LTO for Switch builds. Compile with -flto -fno-fat-lto-objects, link with
 # -flto=2 -flto-partition=balanced (caps host RAM at link time). Off by default until A/B-proven.
-option(PS2_SWITCH_LTO "Switch: GCC LTO (-flto -fno-fat-lto-objects; link -flto=2 -flto-partition=balanced)" OFF)
+option(PS2_SWITCH_LTO "Switch: GCC LTO (-flto -fno-fat-lto-objects; link -flto=PS2_SWITCH_LTO_JOBS -flto-partition=balanced)" OFF)
+set(PS2_SWITCH_LTO_JOBS 2 CACHE STRING "compilers the LTO link runs side by side (memory: about 1 GB each)")
 if(NINTENDO_SWITCH AND PS2_SWITCH_LTO)
     add_compile_options(-flto -fno-fat-lto-objects)
-    add_link_options(-flto=2 -flto-partition=balanced)
+    add_link_options(-flto=${PS2_SWITCH_LTO_JOBS} -flto-partition=balanced)
     target_compile_options(ps2runtime PUBLIC -flto -fno-fat-lto-objects)
-    target_link_options(ps2runtime PUBLIC -flto=2 -flto-partition=balanced)
+    target_link_options(ps2runtime PUBLIC -flto=${PS2_SWITCH_LTO_JOBS} -flto-partition=balanced)
 endif()
 # Phase 1 (4.3): on-Switch PGO. GENERATE instruments (LTO must be off; -fno-profile-values is
 # mandatory: libnx's -mtp=soft leaves tpidr_el0 == 0 and the value profiler crashes before main).
@@ -220,8 +221,8 @@ elseif(NINTENDO_SWITCH AND PS2_SWITCH_PGO STREQUAL "USE")
     if(NOT PS2_PGO_DIR)
         message(FATAL_ERROR "PS2_SWITCH_PGO=USE needs -DPS2_PGO_DIR=<collected gcda dir>")
     endif()
-    add_compile_options(-fprofile-use=${PS2_PGO_DIR} -fprofile-partial-training -fprofile-prefix-path=${_pgo_prefix} -Wno-error=coverage-mismatch)
-    target_compile_options(ps2runtime PUBLIC -fprofile-use=${PS2_PGO_DIR} -fprofile-partial-training -fprofile-prefix-path=${_pgo_prefix} -Wno-error=coverage-mismatch)
+    add_compile_options(-fprofile-use=${PS2_PGO_DIR} -fprofile-correction -fprofile-partial-training -fprofile-prefix-path=${_pgo_prefix} -Wno-error=coverage-mismatch)
+    target_compile_options(ps2runtime PUBLIC -fprofile-use=${PS2_PGO_DIR} -fprofile-correction -fprofile-partial-training -fprofile-prefix-path=${_pgo_prefix} -Wno-error=coverage-mismatch)
 endif()
 # Phase 2 (M1.6): hot-function link ordering. PS2_ORDER_FILE is an ld --section-ordering-file from
 # scripts/gen_linker_order.py (KEEP(*(.crt0)) first, then the hottest .text.<fn> sections). Per-function
