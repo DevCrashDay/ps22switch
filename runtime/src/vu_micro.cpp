@@ -6,6 +6,7 @@
 #include "gs/queue.hpp"
 #include "vif.hpp"
 #include "vu_jit_web.hpp"
+#include "vu_jit_arm64.hpp"
 #include "hw.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/os.hpp"
@@ -1295,6 +1296,15 @@ void run_entry(int unit, std::uint32_t pc) {
     static std::uint64_t compiled = 0, interpreted = 0;
     static std::unordered_map<std::uint32_t, std::uint64_t> misses;
     if (unit == 1 && !interpret_only) {
+        static const bool jit_init = [] {
+#ifdef __SWITCH__
+            if (std::getenv("PS2_VU_JIT_SELFTEST")) jit::arm64::selftest();
+            if (std::getenv("PS2_VU_JIT_DIFFTEST")) jit::arm64::difftest();
+            if (jit::mode() > 0) std::atexit(jit::arm64::log_stats);
+#endif
+            return true;
+        }();
+        (void)jit_init;
         if (live::ready()) install_live();
         const ProgramFn fn = lookup(pc);
         if (fn) {
@@ -1436,7 +1446,8 @@ ProgramFn lookup(std::uint32_t address) {
     g_last_key = key;
     e.key = key;
     const auto it = g_programs.find(key);
-    e.function = it == g_programs.end() ? nullptr : it->second;
+    static const bool no_aot = std::getenv("PS2_VU_NO_AOT") != nullptr;
+    e.function = (no_aot || it == g_programs.end()) ? nullptr : it->second;
     e.jit = nullptr;
     const int jit_mode = jit::mode();
     if (jit_mode == 2 || (jit_mode >= 1 && !e.function)) e.function = jit_program(key, address);

@@ -1,6 +1,7 @@
 #include "vu_jit_web.hpp"
 
 #include "vu_jit.hpp"
+#include "vu_jit_arm64.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -23,6 +24,12 @@ int mode() {
         if (std::strcmp(env, "all") == 0) return 2;
         if (std::strcmp(env, "check") == 0) return 3;
         return std::strcmp(env, "0") == 0 ? 0 : 1;
+#elif defined(__SWITCH__)
+        const char *env = std::getenv("PS2_VU_JIT");
+        if (!env || !*env || std::strcmp(env, "0") == 0) return 0;
+        if (std::strcmp(env, "all") == 0) return 2;
+        if (std::strcmp(env, "check") == 0) return 3;
+        return 1;
 #else
         return 0;
 #endif
@@ -69,7 +76,15 @@ ProgramFn compile(const std::uint8_t *code, std::uint32_t entry) {
 
 #else
 
-ProgramFn compile(const std::uint8_t *, std::uint32_t) { return nullptr; }
+ProgramFn compile(const std::uint8_t *code, std::uint32_t entry) {
+#ifdef __SWITCH__
+    return arm64::compile(code, entry);
+#else
+    (void)code;
+    (void)entry;
+    return nullptr;
+#endif
+}
 
 #endif
 
