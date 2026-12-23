@@ -914,3 +914,11 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   Tekken Tag's fresh PGO+LTO build against the card build (13 Dec, no PGO). Fire temple, tile start, cores 0xf, 1785/921.6/1600, 1x,
   A-B-B so far: card 56.8 fps median, new build 54.7 / 54.7 (20 s each, screenshots same picture): the new build is SLOWER, cause open.
   Both limited by the drawing thread. Not installed. Next: (1) drawing-thread samples of both builds, (2) slots 4 against 16, (3) factory.
+- 2026-12-23 ~19:31 (canary 4 of the day): git: `644fe13` plus bench changes, zero `games/*/gen/*.cpp` edits, no blobs. CORRECTION: the old
+  Tekken Tag stage lists (`ttt-factory`, `-chinese`, `-park`) never chose a stage: the extra RIGHT presses move the FOURTH FIGHTER, and the
+  game rolls the stage from a random number it advances while waiting for the next frame, so it depends on the machine's speed (today's
+  "factory" list showed the stone temple in all runs looked at; those numbers were thrown away). Bench scenes now load a state saved on the
+  PC (`--save-state 2000:file`, `D:/ps2/states`, never in the repository): same picture on PC after loading (3/3 identical), loads on
+  the console, 45 s a run instead of 80. First true factory number: card build 43.3 fps median (20 s, cores 0xf, 1785/921.6/1600, 1x).
+  Fire temple by the old list, pictures equal: card 56.9 / 56.9, new PGO+LTO build 54.7 / 54.7. Suspected cause fixed in `644fe13`
+  (shape walk in `hw_find_rt_slot`), not measured yet. Next: (1) that measurement, (2) slots, submit thread, (3) texel reads, compression.

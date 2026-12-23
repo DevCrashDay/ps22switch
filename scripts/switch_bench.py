@@ -228,8 +228,22 @@ def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int, onc
         with ftp_connect() as ftp:
             ftp.rename(remote_to_ftp(a), remote_to_ftp(b))
 
-    variants, card = [], remote_hash(active)
-    on_card = {e["name"] for e in json.loads(mcp_call("list_directory", {"path": store}))["entries"]}
+    for attempt in range(12):  # the console refuses connections for up to a minute after a run's last transfers
+        try:
+            on_card = {e["name"] for e in json.loads(mcp_call("list_directory", {"path": store}))["entries"]}
+            card = remote_hash(active)
+            break
+        except OSError:
+            if attempt == 11:
+                raise
+            time.sleep(10)
+    variants, start = [], []
+    if scene.get("state"):  # a state saved on the PC (--save-state): the same moment in every run, without the way through the menus
+        state = Path(cfg["states"]) / scene["state"]
+        name = hashlib.sha256(state.read_bytes()).hexdigest()[:12] + ".state"
+        if name not in on_card and not push(state, store, True, name):
+            return False
+        start = ["--load-state", f"sdmc:{store}/{name}"]
     for i, spec in enumerate(builds):
         nro, *switches = spec.split(",")
         sha = card if nro == "card" else hashlib.sha256(Path(nro).read_bytes()).hexdigest()
@@ -238,7 +252,7 @@ def bench(scene_name: str, builds: list, out: Path, last: int, seconds: int, onc
                 return False
             on_card.add(f"{sha[:12]}.nro")
         env = {**cfg["env"], **scene.get("env", {}), **dict(x.split("=", 1) for x in switches)}
-        press = [a for p in scene["press"].split() for a in ("--press", p)]
+        press = start + [a for p in scene.get("press", "").split() for a in ("--press", p)]
         text = "\n".join(game["args"] + [f"{k}={v}" for k, v in env.items() if v != ""] + press) + "\n"
         variants.append({"tag": chr(65 + i), "sha": sha, "launch": text, "spec": spec, "runs": []})
     pull(f"{home}/launch.txt", out / "launch_card.txt")
