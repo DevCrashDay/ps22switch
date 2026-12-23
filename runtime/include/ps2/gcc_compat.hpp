@@ -47,7 +47,8 @@ inline V elementwise_abs(V a) {
 
 }  // namespace ps2_gcc_compat
 
-#define __builtin_reduce_or(v) ::ps2_gcc_compat::reduce_or(v)
+#define __builtin_reduce_or(...) ::ps2_gcc_compat::reduce_or(__VA_ARGS__)  // variadic: an argument may hold a braced vector
+#define __builtin_unpredictable(x) __builtin_expect_with_probability(!!(x), 1, 0.5)
 #define __builtin_elementwise_min(a, b) ::ps2_gcc_compat::elementwise_min(a, b)
 #define __builtin_elementwise_abs(a) ::ps2_gcc_compat::elementwise_abs(a)
 

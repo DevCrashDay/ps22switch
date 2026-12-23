@@ -739,6 +739,27 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   with exact EE float vs 25.69 ms fast-path baseline — no measurable cost in the fixed scene
   (GPU-bound; EE-heavy gameplay scenes not yet A/B'd).
 
+## Upstream merge 2026-12-23 (`exoteric33/ps2-native-recomp` v0.1.0, `9cd5c98`)
+
+355 commits since `64e4169`, branch `upstream-merge-2026-12-23` (worktree `D:/ps2/wt_merge`). **Licence: upstream went from MIT to
+GPL-3.0-or-later (`53c4268`, 2026-12-17) because PCSX2's graphics code came in (`pcsx2-gs/`). A shared build of the merged tree has to be GPL
+with its source.** Generated code has to be made again (`vurecomp` 24 -> 34): old generated folders and old profiles do not fit.
+
+Checked on PC (all from the merged tree):
+- 119 test programs pass, the four that need more than 100 s too. `ps2admaprogresstest` fails in untouched upstream as well.
+  `test_analysis_weak_checks` cannot run on Windows (command line too long).
+- 48 Switch shaders decoded, 0 spill bytes, `hw_full_vs` still `df6d1287...`; clean-room audit passes.
+- Saved states of version 11 load in version 13. Pictures from the same state, old build against merged build, `PS2_GS_HW=1`, compared byte
+  by byte: Tekken Tag factory, temple, school 12/12 the same; Tekken 4 Arena 10/10 the same; Tekken 5 Practice (waterfall) 8/14 the same.
+  The other six: the OLD build draws the grass with a straw texture in some frames, the merged build never does (fixes the open Tekken 5
+  grass question).
+- Compute renderer (no `PS2_GS_HW`): up to 15 of 255 apart on most pixels, from upstream `758c2e2` (filter fraction cut twice, as the GS
+  does). `hw.wgsl` (the Switch) still rounds the old way.
+
+Faults of the merge found by the tests and fixed: field order of `Command` (mipmap program picked for everything), uncached RAM mirrors read
+inline (IOP not caught up; now upstream's slow path again), `v4::order` for -0, `kBatch` 128 off the Switch, missing base in relocatable split
+units, float cause bits. Switch only: clang builtins for GCC, IOP live compiler stubbed, texture-pack file missing from the Switch list.
+
 ## Session Canary Log
 - 2026-12-10 ~11:03 (tool calls ~31 this session; first canary under CLAUDE.md protocol adopted
   mid-session): git status verified — zero `games/*/gen/*.cpp` edits, no binary blobs; dirty tree
@@ -922,3 +943,7 @@ Plan: `D:\ps2\phase2.md` (ends at the M3 heading, line 71; M3/M4 bodies missing 
   the console, 45 s a run instead of 80. First true factory number: card build 43.3 fps median (20 s, cores 0xf, 1785/921.6/1600, 1x).
   Fire temple by the old list, pictures equal: card 56.9 / 56.9, new PGO+LTO build 54.7 / 54.7. Suspected cause fixed in `644fe13`
   (shape walk in `hw_find_rt_slot`), not measured yet. Next: (1) that measurement, (2) slots, submit thread, (3) texel reads, compression.
+- 2026-12-23 ~23:28 (canary 5 of the day, overdue): branch `upstream-merge-2026-12-23` in its own worktree (`D:/ps2/wt_merge`), merge of
+  upstream `9cd5c98` (v0.1.0, 355 commits) not committed yet; zero `games/*/gen/*.cpp` edits, no blobs, clean-room audit passes. All 28
+  conflicts resolved, tools + runtime + all four games build on PC, 119 test programs pass. Hypothesis: merge is sound on PC; Switch build
+  running. Next: (1) Switch build + `_start`, (2) PC pictures again after the fixes, (3) console A-B-A against the last PGO build.

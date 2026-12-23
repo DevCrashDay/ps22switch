@@ -172,19 +172,31 @@ inline std::uint32_t cvt_s_w(std::uint32_t v) { return from_fixed(static_cast<st
 //     value (0x7FFFFFFF with the sign), an underflow or a denormal gives zero;
 //   - add, sub and mul truncate; div, sqrt and rsqrt round to nearest;
 //   - the multiplier drops one unit in the last place of the product when bit 1 of the second operand's significand
-//     is set and the product is exact (1.0 * 0x3FFFFFFF is 0x3FFFFFFE, 0x3FFFFFFF * 1.0 is not);
-//   - madd/msub add the product to the accumulator before the overflow is cut off;
-//   - the flags go to FCR31: the cause bit and the sticky bit of invalid (sqrt of a negative number, 0/0), divide by
-//     zero and overflow. Underflow never shows, as on the console.
+//     is set and the product is exact (1.0 * 0x3FFFFFFF is 0x3FFFFFFE, 0x3FFFFFFF * 1.0 is not; Tales of Destiny hangs
+//     in one room unless 0.25 * 0x40490FDB is 0x3F490FDA). See mul_value();
+//   - madd/msub are a product and a sum: a product that overflows is the result, whatever the accumulator holds, and one
+//     that underflows counts as zero (EE Core Instruction Set Manual, MADD.S);
+//   - the flags go to FCR31. An arithmetic instruction sets or clears the cause bits overflow and underflow, div, sqrt and
+//     rsqrt set or clear invalid (sqrt of a negative number, 0/0) and divide by zero; the sticky bits only collect. A
+//     product that underflows inside madd/msub shows in the sticky bit alone, a quotient that overflows or underflows not
+//     at all (EE Core User's Manual, table 8-2).
+// tests/float_fuzz.cpp compares all of it with a slow reference model and the recorded hardware results.
+// Known to differ from the console, always by one unit in the last place: 18 % of the quotients, 26 % of the roots and 55 % of
+// the rsqrt results (see divide()), and 0.1 % of the products of random numbers, up to half of them when the first operand is a
+// short constant like 1.0 (see mul_value()).
 // Every function takes FCR31 by reference for the flags.
 namespace ee {
 
 inline constexpr std::uint32_t kFlagInvalid = 0x20040u;
 inline constexpr std::uint32_t kFlagDivide = 0x10020u;
 inline constexpr std::uint32_t kFlagOverflow = 0x8010u;
+inline constexpr std::uint32_t kFlagUnderflow = 0x4008u;
+inline constexpr std::uint32_t kStickyUnderflow = 0x8u;
+inline constexpr std::uint32_t kCauseArithmetic = 0xC000u;
+inline constexpr std::uint32_t kCauseDivider = 0x30000u;
 
-// sign, biased exponent (not limited to 255: a product keeps its exponent until it is added or stored) and the 24-bit
-// significand with the leading one; a significand of 0 is a zero.
+// sign, biased exponent (a product's can be out of the range 1 to 255) and the 24-bit significand with the leading one; a zero has the
+// exponent 0 and the significand 0.
 struct Value {
     std::uint32_t sign;
     int e;
@@ -197,19 +209,28 @@ inline Value unpack(std::uint32_t x) {
     return {x & kSign, static_cast<int>(e), mantissa(x)};
 }
 
+// The rare part of pack(): the flags. Out of line, because every float instruction of a game holds a copy of pack().
+inline __attribute__((noinline)) std::uint32_t pack_flags(std::uint32_t &fcr, std::uint32_t sign, int e, std::uint32_t m) {
+    fcr &= ~kCauseArithmetic;
+    if (!m) return sign;
+    fcr |= e > 255 ? kFlagOverflow : e <= 0 ? kFlagUnderflow : 0u;
+    return fp::pack(sign, e, m);
+}
 inline std::uint32_t pack(std::uint32_t &fcr, const Value &v) {
-    if (!v.m || v.e <= 0) return v.sign;
-    if (v.e > 255) {
-        fcr |= kFlagOverflow;
-        return v.sign | kAbs;
+    if (!(fcr & kCauseArithmetic)) [[likely]] {
+        // A zero has the exponent 0, so one comparison finds every number that needs no flag. The leading one of the significand adds the
+        // last unit of the exponent.
+        if (static_cast<std::uint32_t>(v.e - 1) < 255u) [[likely]] return v.sign + (static_cast<std::uint32_t>(v.e - 1) << 23) + v.m;
+        if (!v.m) return v.sign;
     }
-    return v.sign | (static_cast<std::uint32_t>(v.e) << 23) | (v.m & 0x7FFFFFu);
+    return pack_flags(fcr, v.sign, v.e, v.m);
 }
 
+// Both exponents are at most 255, so exponent and significand compare as one number.
 inline Value add_value(Value a, Value b) {
     if (!b.m) return a.m ? a : Value{a.sign & b.sign, 0, 0};
     if (!a.m) return b;
-    if (b.e > a.e || (b.e == a.e && b.m > a.m)) std::swap(a, b);
+    if ((static_cast<std::uint32_t>(b.e) << 24 | b.m) > (static_cast<std::uint32_t>(a.e) << 24 | a.m)) std::swap(a, b);
     int e = a.e;
     const int diff = a.e - b.e;
     std::uint32_t ma = a.m << 1;
@@ -230,12 +251,15 @@ inline Value add_value(Value a, Value b) {
     return {a.sign, e, ma >> 1};
 }
 
-inline Value mul_value(std::uint32_t a, std::uint32_t b, bool booth = true) {
+// The console's multiplier loses the carry out of its 15 lowest columns. The one bit used here is the part of that rule which the
+// recorded results of this processor show. The whole rule (tests/float_model.hpp) makes 1.0 * x half as slow again, and nothing
+// recorded on this processor needs it.
+inline Value mul_value(std::uint32_t a, std::uint32_t b) {
     const Value x = unpack(a), y = unpack(b);
     const std::uint32_t sign = x.sign ^ y.sign;
     if (!x.m || !y.m) return {sign, 0, 0};
     std::uint64_t p = static_cast<std::uint64_t>(x.m) * y.m;
-    if (booth) p -= (y.m >> 1) & 1u;
+    p -= (y.m >> 1) & 1u;
     int e = x.e + y.e - 127;
     if (p >> 47) {
         p >>= 24;
@@ -246,90 +270,35 @@ inline Value mul_value(std::uint32_t a, std::uint32_t b, bool booth = true) {
     return {sign, e, static_cast<std::uint32_t>(p)};
 }
 
-inline Value negated(Value v) {
-    v.sign ^= kSign;
-    return v;
-}
-
-// PS2_FAST_EE_FLOAT (opt-in only, e.g. -DPS2_FAST_EE_FLOAT=1): the host's FPU instead of the exact model above and below
-// (round to nearest, not the console's last bit). Only the ends of the range are put right: too large gives the largest
-// finite number, too small a zero. Not the default even on aarch64: the Switch FPU autotests showed the host path
-// diverges from the console in the last bit (truncation) and in exponent-255 bit patterns; the exact model below
-// matches the hardware tests on every host. (The fast path keeps its exponent-255 fallback to the exact model.)
-//
-// The *_fast forms below are always compiled (Phase 2 M2.5): PS2_FAST_EE_FLOAT selects them for the whole build, and
-// the recompiler selects them per function (fp::ee::add_fast etc. from --fp-fast lists). They are exactly the former
-// macro bodies; with the macro off, add()/div()/... below keep the exact model underneath unchanged.
-// an operand as the console reads it: a denormal is a zero, and there is no infinity or NaN (cut at the largest finite number)
-inline float host(std::uint32_t x) {
-    const std::uint32_t m = x & kAbs;
-    return std::bit_cast<float>(m < 0x00800000u ? (x & kSign) : m > 0x7F7FFFFFu ? ((x & kSign) | 0x7F7FFFFFu) : x);
-}
-inline std::uint32_t settle(std::uint32_t &fcr, float r) {
-    const auto x = std::bit_cast<std::uint32_t>(r);
-    const std::uint32_t e = x & 0x7F800000u;
-    if (e == 0x7F800000u) [[unlikely]] {
-        fcr |= kFlagOverflow;
-        return (x & kSign) | 0x7F7FFFFFu;
-    }
-    return e ? x : (x & kSign);
-}
-// Exponent 255 is an ordinary number to the console (pack() above keeps its bit patterns, which the
-// hardware tests read back), but host() would cut it to the largest finite number and the host FPU
-// would not keep its payloads. Those operands are rare outside the tests: send them to the exact
-// model below and keep the host FPU for everything else.
-inline bool expoff(std::uint32_t x) { return (x & 0x7F800000u) == 0x7F800000u; }
-inline std::uint32_t add_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-    if (expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(a), unpack(b)));
-    return settle(fcr, host(a) + host(b));
-}
-inline std::uint32_t sub_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-    if (expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(a), negated(unpack(b))));
-    return settle(fcr, host(a) - host(b));
-}
-inline std::uint32_t mul_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-    if (expoff(a) || expoff(b)) return pack(fcr, mul_value(a, b));
-    return settle(fcr, host(a) * host(b));
-}
-inline std::uint32_t madd_fast(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
-    if (expoff(acc) || expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(acc), mul_value(a, b)));
-    return settle(fcr, host(acc) + host(a) * host(b));
-}
-inline std::uint32_t msub_fast(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
-    if (expoff(acc) || expoff(a) || expoff(b)) return pack(fcr, add_value(unpack(acc), negated(mul_value(a, b))));
-    return settle(fcr, host(acc) - host(a) * host(b));
-}
-#ifdef PS2_FAST_EE_FLOAT
-inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return add_fast(fcr, a, b); }
-inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return sub_fast(fcr, a, b); }
-inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return mul_fast(fcr, a, b); }
-inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return madd_fast(fcr, acc, a, b); }
-inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return msub_fast(fcr, acc, a, b); }
-#else
-inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-    return pack(fcr, add_value(unpack(a), unpack(b)));
-}
-inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-    return pack(fcr, add_value(unpack(a), negated(unpack(b))));
-}
-inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-    return pack(fcr, mul_value(a, b));
+inline std::uint32_t add(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return pack(fcr, add_value(unpack(a), unpack(b))); }
+inline std::uint32_t sub(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return add(fcr, a, b ^ kSign); }
+inline std::uint32_t mul(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { return pack(fcr, mul_value(a, b)); }
+// The rare part of madd(): a product out of the range of a float, or cause bits to clear.
+inline __attribute__((noinline)) std::uint32_t madd_flags(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+    const Value product = mul_value(a, b);
+    if (product.e > 255) return pack_flags(fcr, product.sign, product.e, product.m);
+    if (product.m) fcr |= kStickyUnderflow;
+    return pack(fcr, add_value(unpack(acc), {product.sign, 0, 0}));
 }
 inline std::uint32_t madd(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
-    return pack(fcr, add_value(unpack(acc), mul_value(a, b)));
+    const Value product = mul_value(a, b);
+    // Matrices are full of zeros, so a zero product has a short way of its own.
+    if (!product.m && !(fcr & kCauseArithmetic)) return exponent(acc) ? acc : acc & product.sign;
+    if (static_cast<std::uint32_t>(product.e - 1) >= 255u) [[unlikely]] return madd_flags(fcr, acc, a, b);
+    return pack(fcr, add_value(unpack(acc), product));
 }
-inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
-    return pack(fcr, add_value(unpack(acc), negated(mul_value(a, b))));
-}
-#endif
+// acc - a * b is acc + (-a) * b: the sign has no part in the multiplier.
+inline std::uint32_t msub(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) { return madd(fcr, acc, a ^ kSign, b); }
 
-// Quotient of two non-zero numbers, rounded to nearest (ties to even).
-inline std::uint32_t divide(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-    const Value x = unpack(a), y = unpack(b);
-    const std::uint64_t num = static_cast<std::uint64_t>(x.m) << 25;
-    std::uint64_t q = num / y.m;
-    bool sticky = num % y.m != 0;
-    int e = x.e - y.e + 127;
+// Quotient of two non-zero numbers, rounded to nearest (ties to even). The console's divider makes the quotient digit by digit and leaves
+// out the last correction, so it gives one of the two floats around the exact value, not always the nearer one. Doing the same costs
+// several times as much as this.
+inline std::uint32_t divide(std::uint32_t a, std::uint32_t b) {
+    const std::uint32_t den = mantissa(b);
+    const std::uint64_t num = static_cast<std::uint64_t>(mantissa(a)) << 25;
+    std::uint64_t q = num / den;
+    bool sticky = num % den != 0;
+    int e = static_cast<int>(exponent(a)) - static_cast<int>(exponent(b)) + 127;
     int drop = 2;
     if (!(q >> 25)) {
         drop = 1;
@@ -343,62 +312,29 @@ inline std::uint32_t divide(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b
         q >>= 1;
         ++e;
     }
-    return pack(fcr, {(x.sign ^ y.sign), e, static_cast<std::uint32_t>(q)});
+    return fp::pack((a ^ b) & kSign, e, static_cast<std::uint32_t>(q));
 }
 
-inline std::uint32_t div_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-    a = flush(a);
-    b = flush(b);
-    const std::uint32_t sign = (a ^ b) & kSign;
-    if (!(b & kAbs)) {
-        fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
-        return sign | kAbs;
-    }
-    if (!(a & kAbs)) return sign;
-    if (!expoff(a) && !expoff(b)) return settle(fcr, host(a) / host(b));
-    return divide(fcr, a, b);
+inline void clear_divider(std::uint32_t &fcr) {
+    if (fcr & kCauseDivider) [[unlikely]] fcr &= ~kCauseDivider;
 }
 
 inline std::uint32_t div(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-#ifdef PS2_FAST_EE_FLOAT
-    return div_fast(fcr, a, b);
-#else
     a = flush(a);
     b = flush(b);
     const std::uint32_t sign = (a ^ b) & kSign;
+    clear_divider(fcr);
     if (!(b & kAbs)) {
         fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
         return sign | kAbs;
     }
     if (!(a & kAbs)) return sign;
-    return divide(fcr, a, b);
-#endif
+    return divide(a, b);
 }
 
 // Square root of the absolute value, rounded to nearest; a negative operand raises the invalid flag.
-inline std::uint32_t sqrt_fast(std::uint32_t &fcr, std::uint32_t x) {
-    if ((x & kSign) && exponent(x)) fcr |= kFlagInvalid;
-    x = flush(x) & kAbs;
-    if (!x) return 0;
-    if (!expoff(x)) return settle(fcr, std::sqrt(host(x)));
-    const int e = static_cast<int>(exponent(x)) - 127;
-    const std::uint64_t n = static_cast<std::uint64_t>(mantissa(x)) << ((e & 1) ? 24 : 23);
-    int re = e >> 1;
-    std::uint64_t r = static_cast<std::uint64_t>(std::sqrt(static_cast<double>(n)));
-    while (r * r > n) --r;
-    while ((r + 1) * (r + 1) <= n) ++r;
-    if (n - r * r > r) ++r;
-    if (r >> 24) {
-        r >>= 1;
-        ++re;
-    }
-    return (static_cast<std::uint32_t>(re + 127) << 23) | (static_cast<std::uint32_t>(r) & 0x7FFFFFu);
-}
-
 inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
-#ifdef PS2_FAST_EE_FLOAT
-    return sqrt_fast(fcr, x);
-#else
+    clear_divider(fcr);
     if ((x & kSign) && exponent(x)) fcr |= kFlagInvalid;
     x = flush(x) & kAbs;
     if (!x) return 0;
@@ -414,39 +350,92 @@ inline std::uint32_t sqrt(std::uint32_t &fcr, std::uint32_t x) {
         ++re;
     }
     return (static_cast<std::uint32_t>(re + 127) << 23) | (static_cast<std::uint32_t>(r) & 0x7FFFFFu);
-#endif
 }
 
 // fs / sqrt(ft), as fs * (1 / sqrt(ft)) with the root and the reciprocal rounded to nearest and the product truncated
 // (this reproduces the last bit in every case of the hardware test; a quotient of the rounded root does not).
-inline std::uint32_t rsqrt_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+inline std::uint32_t rsqrt(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
     a = flush(a);
     b = flush(b);
     if (!(b & kAbs)) {
+        clear_divider(fcr);
         fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
         return (a & kSign) | kAbs;
     }
-    if (!(a & kAbs)) return a & kSign;
-    if (!expoff(a) && !expoff(b)) return settle(fcr, host(a) / std::sqrt(host(b & kAbs)));
     const std::uint32_t root = sqrt(fcr, b);
     if (!(a & kAbs)) return a & kSign;
-    return pack(fcr, mul_value(a, divide(fcr, kOne, root), false));
+    const std::uint32_t inverse = divide(kOne, root);
+    const std::uint64_t p = static_cast<std::uint64_t>(mantissa(a)) * mantissa(inverse);
+    const int high = static_cast<int>(p >> 47);
+    return fp::pack(a & kSign, static_cast<int>(exponent(a) + exponent(inverse)) - 127 + high, static_cast<std::uint32_t>(p >> (23 + high)));
 }
 
-inline std::uint32_t rsqrt(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
-#ifdef PS2_FAST_EE_FLOAT
-    return rsqrt_fast(fcr, a, b);
-#else
-    a = flush(a);
-    b = flush(b);
-    if (!(b & kAbs)) {
-        fcr |= (a & kAbs) ? kFlagDivide : kFlagInvalid;
-        return (a & kSign) | kAbs;
-    }
-    const std::uint32_t root = sqrt(fcr, b);
-    if (!(a & kAbs)) return a & kSign;
-    return pack(fcr, mul_value(a, divide(fcr, kOne, root), false));
-#endif
+// The host's FPU instead of the exact model above (round to nearest, not the console's last bit). Only the ends of the range are put right:
+// too large gives the largest finite number, too small a zero. The recompiler picks these per function (--fp-fast lists, recomp/fp_tiers.hpp);
+// they are never the default, because the Switch FPU autotests showed the last bit and the exponent-255 bit patterns differ from the console.
+inline Value negated(Value v) {
+    v.sign ^= kSign;
+    return v;
+}
+// an operand as the console reads it: a denormal is a zero, and there is no infinity or NaN (cut at the largest finite number)
+inline float host(std::uint32_t x) {
+    const std::uint32_t m = x & kAbs;
+    return std::bit_cast<float>(m < 0x00800000u ? (x & kSign) : m > 0x7F7FFFFFu ? ((x & kSign) | 0x7F7FFFFFu) : x);
+}
+// `exact` runs for a zero result: only the exact model tells a true zero from an underflow, which sets a flag.
+template <typename Exact>
+inline std::uint32_t settle(std::uint32_t &fcr, float r, Exact exact) {
+    const auto x = std::bit_cast<std::uint32_t>(r);
+    const std::uint32_t e = x & 0x7F800000u;
+    if (!e) [[unlikely]] return exact();
+    if (fcr & kCauseArithmetic) [[unlikely]] fcr &= ~kCauseArithmetic;
+    if (e != 0x7F800000u) [[likely]] return x;
+    fcr |= kFlagOverflow;
+    return (x & kSign) | 0x7F7FFFFFu;
+}
+// A quotient or root shows neither overflow nor underflow.
+inline std::uint32_t settle_quotient(float r) {
+    const auto x = std::bit_cast<std::uint32_t>(r);
+    const std::uint32_t e = x & 0x7F800000u;
+    return e == 0x7F800000u ? (x & kSign) | 0x7F7FFFFFu : e ? x : x & kSign;
+}
+// Exponent 255 is an ordinary number to the console, but host() would cut it and the host FPU would not keep its payloads. Those operands
+// are rare outside the tests: they go to the exact model.
+inline bool expoff(std::uint32_t x) { return (x & 0x7F800000u) == 0x7F800000u; }
+inline std::uint32_t add_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { 
+    const auto exact = [&] { return add(fcr, a, b); };
+    return expoff(a) || expoff(b) ? exact() : settle(fcr, host(a) + host(b), exact);
+}
+inline std::uint32_t sub_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { 
+    const auto exact = [&] { return sub(fcr, a, b); };
+    return expoff(a) || expoff(b) ? exact() : settle(fcr, host(a) - host(b), exact);
+}
+inline std::uint32_t mul_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) { 
+    const auto exact = [&] { return mul(fcr, a, b); };
+    return expoff(a) || expoff(b) ? exact() : settle(fcr, host(a) * host(b), exact);
+}
+inline std::uint32_t madd_fast(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+    const auto exact = [&] { return madd(fcr, acc, a, b); };
+    return expoff(acc) || expoff(a) || expoff(b) ? exact() : settle(fcr, host(acc) + host(a) * host(b), exact);
+}
+inline std::uint32_t msub_fast(std::uint32_t &fcr, std::uint32_t acc, std::uint32_t a, std::uint32_t b) {
+    const auto exact = [&] { return msub(fcr, acc, a, b); };
+    return expoff(acc) || expoff(a) || expoff(b) ? exact() : settle(fcr, host(acc) - host(a) * host(b), exact);
+}
+inline std::uint32_t div_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+    if (expoff(a) || expoff(b) || !(flush(b) & kAbs)) return div(fcr, a, b);
+    clear_divider(fcr);
+    return settle_quotient(host(a) / host(b));
+}
+inline std::uint32_t sqrt_fast(std::uint32_t &fcr, std::uint32_t x) {
+    if (expoff(x) || (x & kSign)) return sqrt(fcr, x);
+    clear_divider(fcr);
+    return settle_quotient(std::sqrt(host(x)));
+}
+inline std::uint32_t rsqrt_fast(std::uint32_t &fcr, std::uint32_t a, std::uint32_t b) {
+    if (expoff(a) || expoff(b) || (b & kSign) || !(flush(b) & kAbs)) return rsqrt(fcr, a, b);
+    clear_divider(fcr);
+    return settle_quotient(host(a) / std::sqrt(host(b)));
 }
 
 }

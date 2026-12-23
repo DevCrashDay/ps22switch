@@ -417,3 +417,28 @@ Benchmark: Tekken 4 Arena, Kazuya vs Kazuya (sequence in D:/ps2 memory notes), `
   gif::packet_length 0.65, vefu 0.17. On the ruins stage the same thread had no idle time.
 - Verdict: Tekken Tag is limited by the drawing thread on two of three stages, and by the drawing thread plus the VU thread on the ruins.
   EE-side items from the list cannot raise its fps until those two shrink.
+
+## Tekken Tag factory: renderer switches and split upload (console, 2026-12-23, before the merge)
+
+Start from a saved state (`switch_bench.py bench`, same picture every run), 20 s a run, cores 0xf, 1785 / 921.6 / 1600 MHz, 1x,
+`PS2_DEKO_TIME=2`, build `ttt_fix.nro` (PGO + LTO, `644fe13`), one run each, the base run first and last.
+
+| Switch | fps | GPU ms a frame |
+|---|---|---|
+| base | 41.6 | 23.82 |
+| `PS2_GPU_UPLOAD_BLOCKS_HW=1` | 41.8 | 23.74 |
+| `PS2_DEKO_TEXEL=1` (texture cache for video memory reads) | 41.8 | 23.72 |
+| `PS2_DEKO_COMPRESS=1` (depth) | 41.7 | 23.77 |
+| `PS2_DEKO_COMPRESS=2` (depth and colour) | 41.7 | 23.75 |
+| **`PS2_HW_DECODE_KEEP=4`** | **45.5** | **21.79** |
+| base again | 41.7 | 23.80 |
+
+- Only `PS2_HW_DECODE_KEEP=4` is more than noise. Default stays 16 until Tekken 4 Arena, Tekken 5 and God of War II are measured.
+- Texture cache and compression: no gain here, stay experiments (off).
+- Split upload (`4e86191`, two upload programs): 48 Switch shaders decoded, 0 spill bytes; PC pictures identical (Tekken 5 13/13, God of
+  War II 20/20, Tekken Tag 6/6, Tekken 4 22/22). Console gain not measured yet.
+- Textures decoded again although unchanged (PC, factory state, frames 2000-2410): 10,741 decodes with the 16 MB pool, 9,080 with 64 MB,
+  7,883 with 32 MB and row numbers in the key (branch `wip-texture-ids`, not measured on the console).
+- Correction: the old lists `ttt-factory`, `-chinese`, `-park` did not choose a stage (they moved the fourth fighter); numbers taken with
+  them before 2026-12-23 19:30 are for a random stage.
+- Open: `st_fix/ttt-factory_2B` stopped by itself once, cause unknown, not seen again.

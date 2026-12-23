@@ -369,13 +369,8 @@ void helper_efu(Vu0Regs *r, std::uint32_t packed) {
     vuops::efu(*r, index, fs, fsf);
 }
 
-void helper_kick(std::uint32_t addr) {
-    if (vu::jit::g_dry) {
-        if (vu::jit::g_kicks) vu::jit::g_kicks->push_back(addr);
-        return;
-    }
-    vu::kick(1, addr);
-}
+// Sends the whole packet at once, not in step with later stores as compiled programs do (vuops::Kick). A dry run is recorded by kick itself.
+void helper_kick(std::uint32_t addr) { vu::kick(1, addr); }
 
 std::uint32_t helper_top() { return vu::top(); }
 std::uint32_t helper_itop() { return vu::itop(); }

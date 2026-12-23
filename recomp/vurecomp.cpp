@@ -1,3 +1,4 @@
+#include "vu_ovly.hpp"
 #include "vurecomp_gen.hpp"
 #include "fp_tiers.hpp"
 #include "ps2/sha256.hpp"
@@ -41,25 +42,22 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
-    std::string vu1_dir, vu0_dir, recipes1, recipes0, fp_exact_path;
-    std::vector<std::string> positional;
-    for (int i = 1; i < argc; ++i) {
-        const std::string arg = argv[i];
-        if (arg == "--vu0-dir" && i + 1 < argc) vu0_dir = argv[++i];
-        else if (arg == "--recipes" && i + 1 < argc) recipes1 = argv[++i];
-        else if (arg == "--recipes0" && i + 1 < argc) recipes0 = argv[++i];
-        else if (arg == "--fp-exact" && i + 1 < argc) fp_exact_path = argv[++i];
-        else if (!arg.starts_with("--")) positional.push_back(arg);
-        else {
-            std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <dir>] [--recipes <vu1.txt>] [--recipes0 <vu0.txt>]\n");
-            return 1;
-        }
-    }
-    if (positional.size() != 2 || (positional[0] == "-" && positional.size() != 2)) {
-        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <dir>] [--recipes <vu1.txt>] [--recipes0 <vu0.txt>]\n");
+    const auto usage = []() {
+        std::fprintf(stderr, "usage: vurecomp <recorded VU1 dir | -> <out dir> [--vu0-dir <recorded VU0 dir>] [--elf <boot ELF>] [--recipes <vu1.txt>] [--recipes0 <vu0.txt>] [--fp-exact <keys.txt>]\n");
         return 1;
+    };
+    if (argc < 3) return usage();
+    const std::string vu1_arg = argv[1];
+    const fs::path out_dir = ps2::os::path(argv[2]);
+    std::string vu0_arg, elf_arg, recipes1, recipes0, fp_exact_path;
+    for (int i = 3; i < argc; ++i) {
+        const std::string flag = argv[i];
+        std::string *const value = flag == "--vu0-dir" ? &vu0_arg : flag == "--elf" ? &elf_arg : flag == "--recipes" ? &recipes1
+                                 : flag == "--recipes0" ? &recipes0 : flag == "--fp-exact" ? &fp_exact_path : nullptr;
+        if (!value || i + 1 >= argc || !value->empty()) return usage();
+        *value = argv[++i];
     }
-    const fs::path out_dir = ps2::os::path(positional[1]);
+    if (vu1_arg == "-" && vu0_arg.empty() && elf_arg.empty()) return usage();
     // Clean-room recipe verification (Phase 2 M2.1/M2.6): <key16> <entry8> <sha256> <size8> <source> per line.
     const auto read_recipes = [](const std::string &path) {
         std::map<std::pair<std::uint64_t, std::uint32_t>, std::string> want;
@@ -88,6 +86,25 @@ int main(int argc, char **argv) {
     // code at hundreds of addresses, each its own file; 282,078 files of 16 KiB in one report). One copy of each program is kept while the
     // folder is read, the earliest recorded, so that the memory is not the size of the folder.
     std::unordered_map<std::uint64_t, std::size_t> copy_of;
+    const auto add_vu1 = [&](ps2::vurecomp::Input &&in) {
+        if (const std::uint64_t k = ps2::vurecomp::input_key(in)) {
+            const auto [at, fresh] = copy_of.emplace(k, inputs.size());
+            if (fresh) inputs.push_back(std::move(in));
+            else if (ps2::vurecomp::better_input(in, inputs[at->second])) inputs[at->second] = std::move(in);
+            return;
+        }
+        inputs.push_back(std::move(in));
+    };
+    std::size_t from_elf = 0;
+    if (!elf_arg.empty()) {
+        ps2::vu_ovly::ExtractResult extracted = ps2::vu_ovly::extract_from_file(ps2::os::path(elf_arg), 1);
+        if (!extracted.ok) {
+            std::fprintf(stderr, "VU1 boot ELF error: %s\n", extracted.error.c_str());
+            return 1;
+        }
+        for (ps2::vurecomp::Input &in : extracted.inputs) add_vu1(std::move(in));
+        from_elf = inputs.size();
+    }
     const auto load = [&](const fs::path &dir, int unit) {
         std::error_code error;
         if (!fs::is_directory(dir, error)) {
@@ -128,23 +145,35 @@ int main(int argc, char **argv) {
                     continue;
                 }
             }
-            if (unit == 1)
-                if (const std::uint64_t k = ps2::vurecomp::input_key(in)) {
-                    const auto [at, fresh] = copy_of.emplace(k, inputs.size());
-                    if (fresh) inputs.push_back(std::move(in));
-                    else if (ps2::vurecomp::better_input(in, inputs[at->second])) inputs[at->second] = std::move(in);
-                    continue;
-                }
+            if (unit == 1) {
+                add_vu1(std::move(in));
+                continue;
+            }
             inputs.push_back(std::move(in));
         }
         return true;
     };
-    if (positional[0] != "-" && !load(ps2::os::path(positional[0]), 1)) return 1;
-    if (!vu0_dir.empty() && !load(ps2::os::path(vu0_dir), 0)) return 1;
+    if (vu1_arg != "-" && !load(ps2::os::path(vu1_arg), 1)) return 1;
+    if (!vu0_arg.empty() && !load(ps2::os::path(vu0_arg), 0)) return 1;
+    if (inputs.empty()) {
+        std::error_code ec;
+        if (fs::is_directory(out_dir, ec)) {
+            for (const auto &e : fs::directory_iterator(out_dir, ec)) {
+                const std::string name = ps2::os::utf8(e.path().filename());
+                if ((name.starts_with("vu1_") || name.starts_with("vu1x_")) && e.path().extension() == ".cpp") fs::remove(e.path(), ec);
+            }
+        }
+        std::printf("0 VU programs, 0 of them jump targets\n");
+        return 0;
+    }
     const std::set<std::uint64_t> exact_keys =
         fp_exact_path.empty() ? std::set<std::uint64_t>{} : recomp::fptiers::read_vu_exact_keys(fp_exact_path);
     const ps2::vurecomp::Result result =
         ps2::vurecomp::generate_files(std::move(inputs), out_dir, 0, 16, true, fp_exact_path.empty() ? nullptr : &exact_keys);
-    std::printf("%zu VU programs, %zu of them jump targets%s\n", result.programs, result.jump_targets, result.skipped ? ", the rest left to the interpreter" : "");
+    if (from_elf)
+        std::printf("%zu VU programs, %zu of them jump targets, %zu from boot ELF%s\n", result.programs, result.jump_targets, from_elf,
+                    result.skipped ? ", the rest left to the interpreter" : "");
+    else
+        std::printf("%zu VU programs, %zu of them jump targets%s\n", result.programs, result.jump_targets, result.skipped ? ", the rest left to the interpreter" : "");
     return 0;
 }

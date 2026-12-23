@@ -88,3 +88,5 @@ __pycache__/
 # Raw overlay/module dumps (Phase 2 M4.1): copyrighted game bytes, never committed. Only the
 # clean-room manifest (captured_modules/manifest.txt) may be exported, and even that stays local.
 captured_modules/
+# compiled shaders of PCSX2's renderer (PS2_GS_CACHE)
+/gs-cache/

@@ -24,6 +24,9 @@ void pipe_idle();  // parsing thread: the flush VIF1 owes when it goes idle (gif
 void pipe_exec(std::uint32_t type, std::uint32_t arg0, std::uint32_t arg1, const std::uint8_t *data, std::uint32_t bytes);
 // The ITOP VU0 sees (XITOP): the one VIF0 latched at its last MSCAL. VU0 has its own, apart from VU1's TOP and ITOP.
 std::uint32_t itop(int unit);
+// The unit met a word that is no command since its last reset: what follows is other data read as commands, so the programs it starts
+// are no programs the game asked for (vu_micro.cpp, step_limit).
+bool lost_stream(int unit);
 void stats();
 // VIF1 as VU1's thread sees it, for the report of a packet that does not end (vu_micro.cpp).
 void describe_vu1();

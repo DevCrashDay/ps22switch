@@ -6,6 +6,9 @@
 #include "ps2/fpu.hpp"
 
 #include <cstdio>
+#if defined(__x86_64__)
+#include <immintrin.h>
+#endif
 #include <cstring>
 #include <random>
 
@@ -49,10 +52,12 @@ void agree(std::mt19937_64 &rng, int rounds) {
         check(r1 == r2 && f1 == f2, "mul dyadic agree", a, b, r2, r1);
         f1 = f0; f2 = f0;
         r1 = madd(f1, acc, a, b); r2 = madd_fast(f2, acc, a, b);
-        check(r1 == r2 && f1 == f2, "madd dyadic agree", a, b, r2, r1);
+        check(r1 == r2 && (f1 | kStickyUnderflow) == (f2 | kStickyUnderflow),  // the host's sum hides a product that underflowed
+              "madd dyadic agree", a, b, r2, r1);
         f1 = f0; f2 = f0;
         r1 = msub(f1, acc, a, b); r2 = msub_fast(f2, acc, a, b);
-        check(r1 == r2 && f1 == f2, "msub dyadic agree", a, b, r2, r1);
+        check(r1 == r2 && (f1 | kStickyUnderflow) == (f2 | kStickyUnderflow),  // the host's sum hides a product that underflowed
+              "msub dyadic agree", a, b, r2, r1);
         if (failures > 5) return;
     }
 }
@@ -60,6 +65,14 @@ void agree(std::mt19937_64 &rng, int rounds) {
 }  // namespace
 
 int main() {
+    // denormals flushed, as on the threads that run EE code (system.cpp)
+#if defined(__aarch64__)
+    unsigned long v;
+    __asm__ __volatile__("mrs %0, fpcr" : "=r"(v));
+    __asm__ __volatile__("msr fpcr, %0" : : "r"(v | (1ul << 24)));
+#elif defined(__x86_64__)
+    _mm_setcsr(_mm_getcsr() | 0x8040u);
+#endif
     std::mt19937_64 rng(0xF17E5u);
     agree(rng, 200000);  // 200k rounds x 5 ops = 1M operations
 

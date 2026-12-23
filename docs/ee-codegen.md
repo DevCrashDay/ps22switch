@@ -10,8 +10,9 @@
 - EE FPU (`runtime/include/ps2/fpu.hpp`, `fp::ee`) is an exact integer model: every add, mul, madd, div unpacks, computes and packs
   in integer code. About 7,500 call sites in the translated Tekken 5 code. How much run time it takes is not measured yet.
 - VU1 compiled programs (`vu_ops.hpp`) use host float math with FZ and clamp operands and results.
-- Plan step 6 switches, both off by default: `-DPS2_FAST_EE_FLOAT` (host float math for the EE FPU, operands still flushed and
-  capped) and `-DPS2_FAST_VU_FLOAT` (no operand or result clamp in compiled VU1 programs).
+- Plan step 6 switches: `-DPS2_FAST_EE_FLOAT` (host float math for the EE FPU) is gone since the merge of 2026-12-23; `eerecomp
+  --fp-fast <list>` picks the same forms per function. `-DPS2_FAST_VU_FLOAT` only selects the NEON skinning loop now: compiled VU1
+  programs no longer clamp or flush results on any machine (they run rounding toward zero, with denormals flushed).
 
 ### Step 6 on PC (headless scripted fight, 3900 frames, whole-run wall time, 2 runs each, noise about 2 %)
 

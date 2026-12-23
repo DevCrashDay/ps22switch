@@ -549,7 +549,7 @@ template <bool KA, bool KS, bool KT> PS2_VU4 u32x4 msub_k(u32x4 acc, u32x4 a, u3
 // fp::order_key, fp::vu_max and fp::vu_min.
 PS2_VU4 s32x4 order(u32x4 x) {
     const s32x4 negative = (s32x4)x >> 31;
-    return ((s32x4)(x & 0x7FFFFFFFu) ^ negative) - negative;
+    return (s32x4)(x & 0x7FFFFFFFu) ^ negative;
 }
 PS2_VU4 u32x4 max(u32x4 a, u32x4 b) {
     const u32x4 second = (u32x4)(order(a) < order(b));

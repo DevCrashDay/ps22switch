@@ -57,11 +57,6 @@ void slow_st128(std::uint32_t a, const Reg128 &v);
 template <typename T>
 inline T *fast(std::uint32_t a) {
     if (a < kRamSize) [[likely]] return reinterpret_cast<T *>(PS2_RAM + a);
-    // The RAM mirrors at 0x20000000 and 0x30000000: memory.cpp resolve() maps both to these same host bytes
-    // (physical() masks them under 0x10000000, region Ram, no side effects on this path), and fast_store_ram
-    // below already takes them inline for stores. Loads take them here too instead of round-tripping slow_ld.
-    if ((a - 0x20000000u) < kRamSize || (a - 0x30000000u) < kRamSize)
-        return reinterpret_cast<T *>(PS2_RAM + (a & (kRamSize - 1)));
     if ((a >> 14) == (kScratchpadBase >> 14)) return reinterpret_cast<T *>(PS2_SPR + (a & (kScratchpadSize - 1)));
     return nullptr;
 }
@@ -102,6 +97,7 @@ inline void ld128(std::uint32_t a, Reg128 &out) {
 }
 
 #ifdef PS2_LIVE_EE
+extern const std::uint64_t *g_live_soft_epoch;
 // A library of code compiled while the game runs keeps the plain store path: its watch switch is a copy (ee_live_abi.hpp).
 inline void st8(std::uint32_t a, std::uint8_t v) {
     watched<std::uint8_t>(a, v);
@@ -131,6 +127,40 @@ inline void st128(std::uint32_t a, const Reg128 &v) {
     watched<std::uint32_t>(a, v.w[0]);
     if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(p, &v, 16); return; }
     slow_st128(a, v);
+}
+
+// Live-window store helpers: keep the RAM/scratchpad fast path identical (returning compile-time false),
+// and report true only when a slow MMIO write (such as D_STAT triggering take_pending) advanced the soft epoch.
+inline bool st8_epoch(std::uint32_t a, std::uint8_t v) {
+    watched<std::uint8_t>(a, v);
+    if (auto *p = fast<std::uint8_t>(a)) [[likely]] { *p = v; return false; }
+    const std::uint64_t e = *g_live_soft_epoch;
+    slow_st8(a, v);
+    return *g_live_soft_epoch != e;
+}
+
+inline bool st16_epoch(std::uint32_t a, std::uint16_t v) {
+    watched<std::uint16_t>(a, v);
+    if (auto *p = fast<std::uint8_t>(a)) [[likely]] { store(p, v); return false; }
+    const std::uint64_t e = *g_live_soft_epoch;
+    slow_st16(a, v);
+    return *g_live_soft_epoch != e;
+}
+
+inline bool st32_epoch(std::uint32_t a, std::uint32_t v) {
+    watched<std::uint32_t>(a, v);
+    if (auto *p = fast<std::uint8_t>(a)) [[likely]] { store(p, v); return false; }
+    const std::uint64_t e = *g_live_soft_epoch;
+    slow_st32(a, v);
+    return *g_live_soft_epoch != e;
+}
+
+inline bool st64_epoch(std::uint32_t a, std::uint64_t v) {
+    watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
+    if (auto *p = fast<std::uint8_t>(a)) [[likely]] { store(p, v); return false; }
+    const std::uint64_t e = *g_live_soft_epoch;
+    slow_st64(a, v);
+    return *g_live_soft_epoch != e;
 }
 #else
 // A guest store is one compare and one write when it goes to main memory: g_store_ram_end is the end of main memory, or 0
@@ -345,5 +375,31 @@ inline void sdr(const Reg128 &rt, std::uint32_t a) {
     const std::uint64_t mem = ld64(a & ~7u);
     st64(a & ~7u, (rt.d[0] << shift) | (mem & mask_below(shift)));
 }
+
+#ifdef PS2_LIVE_EE
+inline bool swl_epoch(const Reg128 &rt, std::uint32_t a) {
+    const std::uint32_t shift = (3u - (a & 3u)) * 8u;
+    const std::uint32_t mem = ld32(a & ~3u);
+    return st32_epoch(a & ~3u, (rt.w[0] >> shift) | (mem & ~static_cast<std::uint32_t>(mask_below(32 - shift))));
+}
+
+inline bool swr_epoch(const Reg128 &rt, std::uint32_t a) {
+    const std::uint32_t shift = (a & 3u) * 8u;
+    const std::uint32_t mem = ld32(a & ~3u);
+    return st32_epoch(a & ~3u, (rt.w[0] << shift) | (mem & static_cast<std::uint32_t>(mask_below(shift))));
+}
+
+inline bool sdl_epoch(const Reg128 &rt, std::uint32_t a) {
+    const std::uint32_t shift = (7u - (a & 7u)) * 8u;
+    const std::uint64_t mem = ld64(a & ~7u);
+    return st64_epoch(a & ~7u, (rt.d[0] >> shift) | (mem & ~mask_below(64 - shift)));
+}
+
+inline bool sdr_epoch(const Reg128 &rt, std::uint32_t a) {
+    const std::uint32_t shift = (a & 7u) * 8u;
+    const std::uint64_t mem = ld64(a & ~7u);
+    return st64_epoch(a & ~7u, (rt.d[0] << shift) | (mem & mask_below(shift)));
+}
+#endif
 
 }

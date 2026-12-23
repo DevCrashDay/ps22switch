@@ -9,6 +9,7 @@
 #include "vif.hpp"
 #include "vu_micro.hpp"
 #include "kernel.hpp"
+#include "log_fold.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
@@ -39,8 +40,13 @@ std::set<std::uint32_t> g_reported;
 std::uint32_t g_crt[3] = {};
 
 void report(const char *what, std::uint32_t a, std::uint64_t v) {
-    if (g_options.trace_io || g_reported.insert(a).second)
-        std::fprintf(stderr, "[io] %s 0x%08X = 0x%llX (pc 0x%08X)\n", what, a, static_cast<unsigned long long>(v), g_cpu.pc);
+    if (!g_options.trace_io && !g_reported.insert(a).second) return;
+    // a game that follows bad pointers would fill the log with them: the first ones with their caller, then only how many there are
+    if (g_options.trace_io || list_bad_address(g_reported.size()))
+        std::fprintf(stderr, "[io] %s 0x%08X = 0x%llX (pc 0x%08X, ra 0x%08X, frame %llu)\n", what, a, static_cast<unsigned long long>(v), g_cpu.pc,
+                     g_cpu.r[31].w[0], static_cast<unsigned long long>(frames_run()));
+    else if (round_count(g_reported.size()))
+        std::fprintf(stderr, "[io] %zu addresses so far, only the first 20 are listed\n", g_reported.size());
 }
 
 struct Timer {
@@ -208,10 +214,15 @@ void reset() {
     ipu::reset();
     g_regs.clear();
     for (Timer &t : g_timers) t = Timer{};
+    // T2 starts out counting (CUE | CLKS=2, bus clock / 256) because a game needs it: Ape Escape 2 reads T2_COUNT at
+    // start-up without programming T2_MODE to seed its VU0 random number generator, and a seed of 0 is a fixed point of
+    // VRNEXT, so its first level hangs. T3 runs for the kernel's alarms (CMPE | CUE | CLKS=3).
+    g_timers[2].mode = 0x082u;
     g_timers[3].mode = 0x183u;
 }
 
 void vblank_start() {
+    dmac::flush_vif1();
     intc_raise(2);
     gs::vblank(true);
     std::uint32_t counts[4];
@@ -482,12 +493,18 @@ std::uint32_t read32(std::uint32_t a) {
     note_read(a);
     if (a == kIntcStat) return read_intc_stat();
     if (a == kIntcMask) return g_intc_mask;
-    if (a == kDmacStat) return g_dmac_stat;
+    if (a == kDmacStat) {
+        dmac::flush_vif1();
+        return g_dmac_stat;
+    }
     if (a >= 0x12000000u && a < 0x12002000u) return static_cast<std::uint32_t>(gs::read_privileged(a & ~7u) >> ((a & 4u) * 8));
     if (dmac::owns(a)) return dmac::read(a);
     if (a >= 0x10003000u && a < 0x10003800u) return gif::read(a);
     if (a >= 0x10003800u && a < 0x10003C00u) return vif::read(0, a & 0x3FFu);
-    if (a >= 0x10003C00u && a < 0x10004000u) return vif::read(1, a & 0x3FFu);
+    if (a >= 0x10003C00u && a < 0x10004000u) {
+        dmac::flush_vif1();
+        return vif::read(1, a & 0x3FFu);
+    }
     if (a >= 0x10002000u && a < 0x10002040u) return ipu::read32(a);
     if (is_timer(a)) {
         const int n = timer_index(a);
@@ -546,7 +563,11 @@ void write32(std::uint32_t a, std::uint32_t v) {
     if (a == 0x1000F590u) dmac::enable_write(v);  // D_ENABLEW: stored below, read back through 0x1000F520
     if (a >= 0x10003000u && a < 0x10003800u) { gif::write(a, v); return; }
     if (a >= 0x10003800u && a < 0x10003C00u) { vif::write(0, a & 0x3FFu, v); return; }
-    if (a >= 0x10003C00u && a < 0x10004000u) { vif::write(1, a & 0x3FFu, v); return; }
+    if (a >= 0x10003C00u && a < 0x10004000u) {
+        dmac::flush_vif1();
+        vif::write(1, a & 0x3FFu, v);
+        return;
+    }
     if ((a >= 0x10002000u && a < 0x10002040u) || (a >= 0x10007010u && a < 0x10007020u)) { ipu::write32(a, v); return; }
     if (is_timer(a)) {
         const int n = timer_index(a);
@@ -601,7 +622,11 @@ void read128(std::uint32_t a, Reg128 &out) {
 void write128(std::uint32_t a, const Reg128 &v) {
     const auto *bytes = reinterpret_cast<const std::uint8_t *>(&v);
     if (a >= 0x10004000u && a < 0x10005000u) { vif::transfer(0, bytes, 1); return; }
-    if (a >= 0x10005000u && a < 0x10006000u) { vif::transfer(1, bytes, 1); return; }
+    if (a >= 0x10005000u && a < 0x10006000u) {
+        dmac::flush_vif1();
+        vif::transfer(1, bytes, 1);
+        return;
+    }
     if (a >= 0x10006000u && a < 0x10007000u) { gif::transfer(3, bytes, 1); return; }
     if (a >= 0x10007010u && a < 0x10007020u) { ipu::write_fifo(bytes); return; }
     report("write128", a, v.d[0]);
@@ -627,6 +652,12 @@ void state(ps2::state::Stream &s) {
     s.map(g_regs);
     s.pod(g_crt);
     s.pod(g_timers);
+    if (s.transient()) {
+        s.pod(g_intc_latched);
+        s.pod(g_spin);
+        s.pod(g_timer_spin);
+        s.pod(g_slow_seq);
+    }
 }
 
 }

@@ -1679,6 +1679,7 @@ WGPUSurface wgpuInstanceCreateSurface(WGPUInstance, WGPUSurfaceDescriptor const 
 }
 
 void wgpuSurfaceRelease(WGPUSurface s) { delete s; }
+void wgpuSurfaceUnconfigure(WGPUSurface) {}  // the release that follows (detach_surface) drops the swap chain
 
 WGPUStatus wgpuSurfaceGetCapabilities(WGPUSurface s, WGPUAdapter, WGPUSurfaceCapabilities *caps) {
     std::lock_guard<std::recursive_mutex> hold(g_lock);

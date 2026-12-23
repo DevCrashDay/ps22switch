@@ -12,8 +12,8 @@ int main() {
     static_assert(caps.name != nullptr, "BackendCaps name must be non-null");
 
     using namespace ps2::gs::gpu::deko;
-    if (kDkshManifestCount != 32) {
-        std::fprintf(stderr, "FAIL: expected 32 dksh manifest entries, got %zu\n", kDkshManifestCount);
+    if (kDkshManifestCount != 48) {
+        std::fprintf(stderr, "FAIL: expected 48 dksh manifest entries, got %zu\n", kDkshManifestCount);
         return 1;
     }
 
