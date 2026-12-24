@@ -442,3 +442,14 @@ Start from a saved state (`switch_bench.py bench`, same picture every run), 20 s
 - Correction: the old lists `ttt-factory`, `-chinese`, `-park` did not choose a stage (they moved the fourth fighter); numbers taken with
   them before 2026-12-23 19:30 are for a random stage.
 - Open: `st_fix/ttt-factory_2B` stopped by itself once, cause unknown, not seen again.
+
+## `PS2_HW_DECODE_KEEP=4` on the merged build (console, 2026-12-24)
+
+Saved states, cores 0xf, 1785 / 921.6 / 1600 MHz, 1x, 20 s a run, order A B B A, merged Tekken Tag with fresh PGO + LTO, screenshots the same.
+
+| Scene | 16 (default) | 4 |
+|---|---|---|
+| Tekken Tag temple | 54.3 / 54.4 fps | **57.2 / 57.3** |
+| Tekken Tag factory | 41.5 / 41.4 | 45.5 (first 100 s of the long run) |
+
+Long run with 4 at the factory: 10 minutes, no errors, texture heap 999.8 to 1000.4 MiB, 45.5 fps rising to 52 as the camera moved away.
