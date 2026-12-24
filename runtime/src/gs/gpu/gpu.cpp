@@ -3899,7 +3899,7 @@ unsigned long long g_hw_dec_n = 0, g_hw_dec_words = 0, g_hw_dec_reused = 0, g_hw
 unsigned long long g_hw_keep_why[4] = {}, g_hw_keep_psm[64] = {}, g_hw_inplace_px[64] = {}, g_hw_dec_px[64] = {};  // kept decode refused: coverage, no texture id, no room, size or region
 std::uint32_t g_hw_dec_base = kCachedWords;  // PS2_HW_DECODE_BASE: where this submit's decodes start in g_decoded (diagnostics; 0 only with KEEP=0)
 std::uint64_t g_hw_dec_psms = ~0ull;  // PS2_HW_DECODE_PSMS: bit n set = texture format n may be decoded (diagnostics)
-std::uint64_t g_hw_dec_keep = 16;  // PS2_HW_DECODE_KEEP (0 = per-submit decodes only; 16 measured best for Tekken Tag, 64 decodes too much)
+std::uint64_t g_hw_dec_keep = 4;  // PS2_HW_DECODE_KEEP (0 = per-submit decodes only; 4 beats 16 on the Switch: docs/fps-strategy.md, 2026-12-24)
 
 void hw_forget(const Range &r) {
     if (g_hw_decoded.empty()) return;

@@ -970,3 +970,8 @@ units, float cause bits. Switch only: clang builtins for GCC, IOP live compiler 
   (26.75 / 26.68): no difference beyond noise. Tekken 5 Practice merged plain 59.8 (min 59.4), GPU 13.09 ms, grass right. Tekken Tag merged:
   profiles recorded (temple 113 s, factory 151 s of play), USE + LTO built, 40.1 MB (before 36.9): VU1 programs 0.25 -> 2.2 MB of code,
   from `vurecomp` 34. Running: A-B-B-A at temple and factory, `ttt_up2.nro` against it.
+- 2026-12-24 ~01:33 (canary 8): branch `upstream-merge-2026-12-23`, zero `games/*/gen/*.cpp` edits, no blobs. `PS2_HW_DECODE_KEEP` default 16 -> 4:
+  Tekken Tag temple 54.3 -> 57.2, factory 41.5 -> 45.5, Tekken 4 Arena 37.0 -> 45.1, Tekken 5 level at 60 (table in `docs/fps-strategy.md`).
+  10 minutes of Tekken Tag without errors. Waiting for the user's word on the GPL licence before the merged tree becomes the main line.
+  Next: profiles + LTO for Tekken 4 and 5 on it, God of War II on the console, then replace the builds on the card (Tekken 4/5 and God of
+  War II there still carry the shader table of 13/14 Dec made with the wrong compiler).

@@ -451,5 +451,11 @@ Saved states, cores 0xf, 1785 / 921.6 / 1600 MHz, 1x, 20 s a run, order A B B A,
 |---|---|---|
 | Tekken Tag temple | 54.3 / 54.4 fps | **57.2 / 57.3** |
 | Tekken Tag factory | 41.5 / 41.4 | 45.5 (first 100 s of the long run) |
+| Tekken 4 Arena (plain build) | 37.0 / 37.0, GPU 26.76 / 26.77 ms | **45.1 / 45.1**, 21.94 / 21.93 ms |
+| Tekken 5 Practice (plain build) | 59.8 / 59.8, 13.06 / 13.08 ms | 58.9 / 59.8, 12.98 / 13.06 ms |
 
 Long run with 4 at the factory: 10 minutes, no errors, texture heap 999.8 to 1000.4 MiB, 45.5 fps rising to 52 as the camera moved away.
+
+The 58.9 run: the emulation thread had no time left (waits 0.00 ms), the drawing thread was half idle; Tekken 5 needs its new profile.
+Tekken 4: `upload_packed` 12.84 -> 6.98 ms, decodes of 2^15 groups 5.70 ms -> gone from the top list. PC, same states, 4 against 16:
+32 pictures, 0 different. **Default is 4 since then**; God of War II not measured with it.
