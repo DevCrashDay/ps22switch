@@ -975,3 +975,7 @@ units, float cause bits. Switch only: clang builtins for GCC, IOP live compiler 
   10 minutes of Tekken Tag without errors. Waiting for the user's word on the GPL licence before the merged tree becomes the main line.
   Next: profiles + LTO for Tekken 4 and 5 on it, God of War II on the console, then replace the builds on the card (Tekken 4/5 and God of
   War II there still carry the shader table of 13/14 Dec made with the wrong compiler).
+- 2026-12-24 ~11:27 (canary 9): **merged tree is the main line** (user's decision): `test-upstream-merge-2026-12` fast-forwarded `4e86191` -> `efa426c`, not pushed; generated code
+  brought along, old generated code and builds in `D:\ps2\before_merge`. Zero `games/*/gen/*.cpp` edits, no blobs. God of War II bench scenes from a state at Save 10/10
+  (`gow2-save`, `gow2-train`; through Tekken 4's tile with `PS2_CHDIR`, own memory card file). PC: `PS2_HW_DECODE_KEEP` 4 against 16 at Save 10/10, 9 pictures, 0 different.
+  Running: profile recording builds of Tekken 4 (done, `_start` 0) and 5. Console in use by somebody else since 11:22. Next: record, `use` builds, God of War II before/after.
