@@ -756,6 +756,19 @@ Checked on PC (all from the merged tree):
 - Compute renderer (no `PS2_GS_HW`): up to 15 of 255 apart on most pixels, from upstream `758c2e2` (filter fraction cut twice, as the GS
   does). `hw.wgsl` (the Switch) still rounds the old way.
 
+Checked on the console (saved states, cores 0xf, 1785/921.6/1600, 1x, 20 s a run, order A B B A, all screenshots looked at):
+
+| Game, scene | Before the merge | Merged |
+|---|---|---|
+| Tekken Tag temple (drawing thread is the limit) | 54.7 / 54.8 fps (PGO + LTO, `ttt_up2.nro`) | 54.3 / 54.3 (fresh PGO + LTO) |
+| Tekken Tag factory (GPU) | 41.7 / 41.6, GPU 23.77 / 23.82 ms | 41.5 / 41.4, 23.94 / 23.98 ms |
+| Tekken 4 Arena (GPU) | 37.2 / 37.3, 26.64 / 26.59 ms (PGO + LTO) | 37.0 / 37.1, 26.75 / 26.68 ms (plain) |
+| Tekken 5 Practice | not measured in this scene | 59.8 (min 59.4), 13.09 ms (plain) |
+
+So: no gain from upstream's work on the Switch, a loss of 0.2-0.5 fps, below 1 %, the same way round in every pair. The faster VU1 code
+does not show because the vector unit thread is not the limit in these scenes. `.text` 23.2 -> 26.1 MB. God of War II: links, `_start` 0,
+not run on the console yet.
+
 Faults of the merge found by the tests and fixed: field order of `Command` (mipmap program picked for everything), uncached RAM mirrors read
 inline (IOP not caught up; now upstream's slow path again), `v4::order` for -0, `kBatch` 128 off the Switch, missing base in relocatable split
 units, float cause bits. Switch only: clang builtins for GCC, IOP live compiler stubbed, texture-pack file missing from the Switch list.
