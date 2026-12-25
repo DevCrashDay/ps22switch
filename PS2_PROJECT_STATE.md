@@ -979,3 +979,6 @@ units, float cause bits. Switch only: clang builtins for GCC, IOP live compiler 
   brought along, old generated code and builds in `D:\ps2\before_merge`. Zero `games/*/gen/*.cpp` edits, no blobs. God of War II bench scenes from a state at Save 10/10
   (`gow2-save`, `gow2-train`; through Tekken 4's tile with `PS2_CHDIR`, own memory card file). PC: `PS2_HW_DECODE_KEEP` 4 against 16 at Save 10/10, 9 pictures, 0 different.
   Running: profile recording builds of Tekken 4 (done, `_start` 0) and 5. Console in use by somebody else since 11:22. Next: record, `use` builds, God of War II before/after.
+- 2026-12-25 (canary 10): merged main line prepared for GitHub (`DevCrashDay/ps22switch`, `main` was `51944cc`; clean fast-forward). Audit of the new commits: no game files, no
+  long hex or base64 in text files, no secrets, zero edits under `games/`. Built on it, `_start` 0 each, **not run on the console yet** (it was in use): Tekken 4, Tekken 5 and God of
+  War II for profile recording, Tekken Tag with profile + LTO (`D:\ps2\bench\main`). Next: record, `use` builds, before/after, replace the card's builds.
